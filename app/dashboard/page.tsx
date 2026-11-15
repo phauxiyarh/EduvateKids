@@ -31,6 +31,7 @@ import { MySalesCard, emptyTotals, type SellerSales } from '../components/MySale
 import { BookCreditModal } from '../components/BookCreditModal'
 import { computeBookCredit, DEFAULT_CREDIT_RATES, type CreditRates } from '../../lib/bookCredit'
 import { PaymentMethodPicker, PaymentQrPanel } from '../components/PosPayment'
+import { ClearCartDialog } from '../components/ClearCartDialog'
 import { paymentChoiceOf, paymentLabel, paymentOption, paymentTypeFor, type PaymentChoice, type PosPaymentMethod } from '../../lib/posPayment'
 import { normalizeShelf, shelfSlug, sortShelves, type Shelf } from '../../lib/shelves'
 import {
@@ -1110,6 +1111,7 @@ export default function DashboardPage() {
   // Left sidebar: collapsed to an icon-only rail on desktop; slide-in on mobile.
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [showConfirmSale, setShowConfirmSale] = useState(false)
+  const [showClearCart, setShowClearCart] = useState(false)
   const [isSubmittingSale, setIsSubmittingSale] = useState(false)
   const [isSavingInventory, setIsSavingInventory] = useState(false)
   const [discount, setDiscount] = useState(0)
@@ -8204,7 +8206,7 @@ export default function DashboardPage() {
                   <p className="text-center text-xs font-semibold text-red-600">Select an event above to complete the sale.</p>
                 )}
                 <button
-                  onClick={() => { if (confirm('Clear every item from the cart?')) handleClearCart() }}
+                  onClick={() => setShowClearCart(true)}
                   className="w-full min-h-[44px] rounded-xl border-2 border-red-200 py-3 text-xs font-bold text-red-600 hover:bg-red-50 transition-colors"
                   type="button"
                 >
@@ -12558,6 +12560,14 @@ export default function DashboardPage() {
       )}
 
       {/* POS Confirm Sale Modal */}
+      <ClearCartDialog
+        open={showClearCart}
+        items={cartItems}
+        total={totalWithFee}
+        onCancel={() => setShowClearCart(false)}
+        onConfirm={() => { handleClearCart(); setShowClearCart(false) }}
+      />
+
       {showConfirmSale && (
         <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-sm sm:p-4 animate-fadeIn">
           <div className="w-full max-w-lg max-h-[92dvh] overflow-y-auto overscroll-contain rounded-t-3xl sm:rounded-3xl bg-white px-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:px-8 sm:pb-8 shadow-2xl border-2 border-primary/20 animate-fadeIn">

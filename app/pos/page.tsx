@@ -9,6 +9,7 @@ import { collection, doc, getDocs, increment, writeBatch } from 'firebase/firest
 import { auth, db } from '../../lib/firebase'
 import { BarcodeScanner } from '../components/BarcodeScanner'
 import { PaymentMethodPicker, PaymentQrPanel } from '../components/PosPayment'
+import { ClearCartDialog } from '../components/ClearCartDialog'
 import { paymentOption, paymentTypeFor, type PosPaymentMethod } from '../../lib/posPayment'
 import logo from '../../assets/logo.png'
 
@@ -69,6 +70,7 @@ export default function POSPage() {
   const [paymentMethod, setPaymentMethod] = useState<PosPaymentMethod>('Cash')
   const paymentType: Sale['paymentType'] = paymentTypeFor(paymentMethod)
   const [showConfirmSale, setShowConfirmSale] = useState(false)
+  const [showClearCart, setShowClearCart] = useState(false)
   const [isSubmittingSale, setIsSubmittingSale] = useState(false)
   const [message, setMessageText] = useState('')
   // Bumped on every message so a repeated identical message restarts the dismiss timer.
@@ -270,7 +272,6 @@ export default function POSPage() {
   }
 
   const handleClearCart = () => {
-    if (!window.confirm('Clear all items from the cart?')) return
     setCartItems([])
     setQtyDrafts({})
     setDiscount(0)
@@ -808,7 +809,7 @@ export default function POSPage() {
                         Record Sale
                       </button>
                       <button
-                        onClick={handleClearCart}
+                        onClick={() => setShowClearCart(true)}
                         aria-label="Clear cart"
                         className="w-full min-h-11 rounded-xl border-2 border-red-200 py-3 text-xs font-bold text-red-600 hover:bg-red-50 focus-visible:ring-2 focus-visible:ring-red-300 outline-none transition-colors"
                         type="button"
@@ -858,6 +859,15 @@ export default function POSPage() {
           </div>
         </div>
       )}
+
+      {/* Clear Cart Dialog */}
+      <ClearCartDialog
+        open={showClearCart}
+        items={cartItems}
+        total={totalWithFee}
+        onCancel={() => setShowClearCart(false)}
+        onConfirm={() => { handleClearCart(); setShowClearCart(false) }}
+      />
 
       {/* Confirm Sale Modal */}
       {showConfirmSale && (

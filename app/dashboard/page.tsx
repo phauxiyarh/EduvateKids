@@ -444,6 +444,23 @@ type EventRecord = {
 const byNewestTimestamp = <T extends { timestamp: string }>(a: T, b: T) =>
   String(b.timestamp).localeCompare(String(a.timestamp))
 
+/** When an event happened, for "most recent first" lists. Events carry no
+ *  created date, so: start date, else end date, else its latest sale. Undated
+ *  events with no sales sort last. */
+const eventRecency = (event: EventRecord): number => {
+  const date = event.startDate || event.endDate
+  if (date) {
+    const t = new Date(date).getTime()
+    if (Number.isFinite(t)) return t
+  }
+  const latest = event.orders[0]?.timestamp || event.sales[0]?.timestamp
+  const t = latest ? new Date(latest).getTime() : NaN
+  return Number.isFinite(t) ? t : 0
+}
+
+const byMostRecentEvent = (a: EventRecord, b: EventRecord) =>
+  eventRecency(b) - eventRecency(a) || (b.endDate || '').localeCompare(a.endDate || '') || a.name.localeCompare(b.name)
+
 /** Firestore map -> clean { inventoryId: whole number } (negatives kept: they
  *  mean two tills oversold and the count needs a look). */
 const normalizeStockMap = (raw: unknown): Record<string, number> => {
@@ -1003,6 +1020,7 @@ export default function DashboardPage() {
   const [orders, setOrders] = useState<OnlineOrder[]>([])
   const [ordersLoading, setOrdersLoading] = useState(false)
   const [orderStatusFilter, setOrderStatusFilter] = useState<'all' | 'paid' | 'shipped' | 'delivered' | 'cancelled'>('all')
+  const [onlineOrderSearch, setOnlineOrderSearch] = useState('')
   const [expandedOrder, setExpandedOrder] = useState<OnlineOrder | null>(null)
   // Purchase-email controls for the open order: preview draft + manual send.
   const [purchaseEmailPreview, setPurchaseEmailPreview] = useState<OnlineOrder | null>(null)
@@ -1084,6 +1102,7 @@ export default function DashboardPage() {
   )
   const [eventDateStart, setEventDateStart] = useState('')
   const [eventDateEnd, setEventDateEnd] = useState('')
+  const [eventSearch, setEventSearch] = useState('')
   const [selectedEventId, setSelectedEventId] = useState('general')
   // This user's POS stock source, set by an admin on users/{uid}.posEventId.
   // '' = main inventory at any active event; an event id locks a cashier's
@@ -1100,6 +1119,10 @@ export default function DashboardPage() {
   const [addQuantity, setAddQuantity] = useState(1)
   // POS "Scan to cart": camera scanner + a confirmation for the matched bound book.
   const [posScannerOpen, setPosScannerOpen] = useState(false)
+  // Phone: the cart opens as a sheet over the product list instead of a long scroll down.
+  const [posCartSheetOpen, setPosCartSheetOpen] = useState(false)
+  // An emptied cart closes the sheet, so it doesn't pop back up on the next add.
+  useEffect(() => { if (cartItems.length === 0) setPosCartSheetOpen(false) }, [cartItems.length])
   const [scanCartConfirm, setScanCartConfirm] = useState<InventoryItem | null>(null)
   // Inventory "scan to restock": a matched bound book is confirmed with a
   // quantity to add to its stock (rather than opening the full edit form).
@@ -1127,6 +1150,9 @@ export default function DashboardPage() {
   const [editEventStatus, setEditEventStatus] = useState<EventStatus>('active')
   const [viewingOrderHistory, setViewingOrderHistory] = useState<EventRecord | null>(null)
   const [historyOpenOrderId, setHistoryOpenOrderId] = useState<string | null>(null)
+  const [historySearch, setHistorySearch] = useState('')
+  // A new history starts unfiltered, so an old search can't hide its orders.
+  useEffect(() => { setHistorySearch('') }, [viewingOrderHistory?.id])
   const [creditEventId, setCreditEventId] = useState<string | null>(null)
   const [editingOrder, setEditingOrder] = useState<Order | null>(null)
   // Re-filing POS orders saved under the wrong group. byDate picks up every
@@ -1817,14 +1843,24 @@ export default function DashboardPage() {
       return start <= rangeEnd && end >= rangeStart
     }
 
+    const query = eventSearch.trim().toLowerCase()
+    const matchesSearch = (event: EventRecord) =>
+      !query ||
+      [event.name, event.location, event.type, event.status, event.startDate, event.endDate]
+        .some((field) => (field || '').toLowerCase().includes(query))
+
     return events
-      .filter((event) => matchesType(event) && matchesDate(event))
-      .sort((a, b) => {
-        const dateA = a.startDate ? new Date(a.startDate).getTime() : 0
-        const dateB = b.startDate ? new Date(b.startDate).getTime() : 0
-        return dateB - dateA
-      })
-  }, [events, eventTypeFilter, eventDateStart, eventDateEnd])
+      .filter((event) => matchesType(event) && matchesDate(event) && matchesSearch(event))
+      .sort(byMostRecentEvent)
+  }, [events, eventTypeFilter, eventDateStart, eventDateEnd, eventSearch])
+
+  // General Sales sits under the event list; a search hides it unless it matches.
+  const showGeneralSalesCard =
+    generalSales.length > 0 &&
+    (!eventSearch.trim() || 'general sales no event'.includes(eventSearch.trim().toLowerCase()))
+
+  // Event pickers list the newest events first, like the Events page.
+  const eventsNewestFirst = useMemo(() => [...events].sort(byMostRecentEvent), [events])
 
   const bestEvent = useMemo(() => {
     if (!events.length) return null
@@ -6687,7 +6723,24 @@ export default function DashboardPage() {
     ts?.seconds ? new Date(ts.seconds * 1000).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : 'N/A'
 
   const renderOrders = () => {
-    const filtered = orders.filter((o) => (orderStatusFilter === 'all' ? true : o.status === orderStatusFilter))
+    const q = onlineOrderSearch.trim().toLowerCase()
+    const filtered = orders.filter((o) => {
+      if (orderStatusFilter !== 'all' && o.status !== orderStatusFilter) return false
+      if (!q) return true
+      return [
+        o.id,
+        o.customer?.name,
+        o.customer?.email,
+        o.customer?.phone,
+        o.shippingAddress?.city,
+        o.shippingAddress?.state,
+        o.shippingAddress?.postalCode,
+        o.paymentRef,
+        o.total?.toFixed(2),
+        fmtDate(o.createdAt),
+        ...(o.items ?? []).map((i) => i.title)
+      ].some((field) => (field || '').toLowerCase().includes(q))
+    })
     const paidCount = orders.filter((o) => o.status === 'paid').length
     const revenue = orders.filter((o) => o.status === 'paid' || o.status === 'shipped' || o.status === 'delivered').reduce((s, o) => s + o.total, 0)
     return (
@@ -6714,7 +6767,7 @@ export default function DashboardPage() {
                   key={f}
                   type="button"
                   onClick={() => setOrderStatusFilter(f)}
-                  className={`rounded-full px-4 py-2 text-xs font-bold capitalize transition-all duration-300 ${
+                  className={`min-h-[40px] rounded-full px-4 py-2 text-xs font-bold capitalize transition-all duration-300 ${
                     orderStatusFilter === f ? 'bg-gradient-to-r from-primary to-secondary text-white shadow' : 'bg-primary/5 text-primaryDark hover:bg-primary/10'
                   }`}
                 >
@@ -6725,12 +6778,29 @@ export default function DashboardPage() {
             <button
               type="button"
               onClick={loadOrders}
-              className="flex items-center gap-1.5 rounded-full border border-primary/20 px-4 py-1.5 text-xs font-bold text-primaryDark transition hover:bg-primary/5"
+              className="flex min-h-[40px] items-center gap-1.5 rounded-full border border-primary/20 px-4 py-1.5 text-xs font-bold text-primaryDark transition hover:bg-primary/5"
             >
               <svg className={`h-4 w-4 ${ordersLoading ? 'animate-spin' : ''}`} fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" /></svg>
               Refresh
             </button>
           </div>
+
+          <div className="relative mb-4">
+            <input
+              type="search"
+              enterKeyHint="search"
+              autoComplete="off"
+              value={onlineOrderSearch}
+              onChange={(e) => setOnlineOrderSearch(e.target.value)}
+              placeholder="Search name, email, order ID, book or city..."
+              aria-label="Search orders"
+              className="w-full min-h-[48px] rounded-xl border-2 border-primary/20 py-3 pl-11 pr-4 text-base sm:text-sm hover:border-primary/40 focus:border-primary focus:outline-none"
+            />
+            <svg className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-primary/50" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24" aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" /></svg>
+          </div>
+          {q && !ordersLoading && (
+            <p className="mb-3 text-xs font-semibold text-muted">{filtered.length} order{filtered.length === 1 ? '' : 's'} match &ldquo;{onlineOrderSearch.trim()}&rdquo;</p>
+          )}
 
           {ordersLoading ? (
             <div className="flex items-center justify-center gap-2 py-16 text-muted">
@@ -6742,10 +6812,38 @@ export default function DashboardPage() {
               <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-primary/5 text-primary/40">
                 <svg className="h-7 w-7" fill="none" stroke="currentColor" strokeWidth={1.5} viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" d="M16 11V7a4 4 0 00-8 0v4M5 9h14l1 12H4L5 9z" /></svg>
               </div>
-              <p className="text-muted">No {orderStatusFilter === 'all' ? '' : orderStatusFilter} orders yet.</p>
+              <p className="text-muted">{q ? 'No orders match your search.' : `No ${orderStatusFilter === 'all' ? '' : orderStatusFilter} orders yet.`}</p>
+              {q && (
+                <button type="button" onClick={() => setOnlineOrderSearch('')} className="min-h-[40px] rounded-full border border-primary/20 px-4 text-xs font-bold text-primaryDark">Clear search</button>
+              )}
             </div>
           ) : (
-            <div className="overflow-x-auto">
+            <>
+            {/* Phone: one tappable card per order instead of a sideways-scrolling table. */}
+            <ul className="space-y-2 sm:hidden">
+              {filtered.map((o) => (
+                <li key={o.id}>
+                  <button
+                    type="button"
+                    onClick={() => setExpandedOrder(o)}
+                    className="flex w-full items-start gap-3 rounded-2xl border border-black/5 bg-white p-3 text-left active:bg-primary/5"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate font-semibold text-ink">{o.customer?.name || 'Customer'}</p>
+                      <p className="truncate text-xs text-muted">{o.customer?.email}</p>
+                      <p className="mt-1 text-xs text-muted">
+                        <span className="font-mono">{o.id.slice(0, 8)}…</span> · {fmtDate(o.createdAt)}
+                      </p>
+                    </div>
+                    <div className="shrink-0 text-right">
+                      <p className="font-bold text-primaryDark">${o.total?.toFixed(2)}</p>
+                      <span className={`mt-1 inline-block ${orderStatusBadge(o.status)}`}>{o.status}</span>
+                    </div>
+                  </button>
+                </li>
+              ))}
+            </ul>
+            <div className="hidden overflow-x-auto sm:block">
               <table className="w-full min-w-[640px] text-left text-sm">
                 <thead>
                   <tr className="border-b border-black/5 text-xs uppercase tracking-wider text-muted">
@@ -6773,6 +6871,7 @@ export default function DashboardPage() {
                 </tbody>
               </table>
             </div>
+            </>
           )}
         </div>
       </div>
@@ -7844,6 +7943,146 @@ export default function DashboardPage() {
     </div>
   )
 
+  const renderPosCartLines = () =>
+    cartItems.map((item) => (
+    <div key={item.itemId} className="p-3 rounded-xl bg-gradient-to-r from-purple-50/30 to-pink-50/30 border border-primary/10">
+      <div className="flex items-start justify-between mb-3">
+        <div className="flex-1 min-w-0 pr-2">
+          <h4 className="font-bold text-sm text-gray-800 mb-1">{item.title}</h4>
+          <p className="text-xs text-muted">${formatNumber(item.price)} each</p>
+        </div>
+        <button
+          onClick={() => handleRemoveFromCart(item.itemId)}
+          className="-mr-1 -mt-1 flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-red-500 hover:bg-red-50 transition-colors"
+          type="button"
+          aria-label={`Remove ${item.title}`}
+        >
+          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+          </svg>
+        </button>
+      </div>
+      <div className="flex items-center justify-between">
+        <div className="flex items-center gap-2">
+          {/* − stops at 1: removing a line is the × button's job, so a
+              mis-tap can't silently drop a book from the sale. */}
+          <button
+            onClick={() => handleUpdateCartQuantity(item.itemId, item.quantity - 1)}
+            className="flex h-10 w-10 items-center justify-center rounded-lg bg-white border-2 border-primary/20 hover:border-primary/40 transition-colors disabled:opacity-40"
+            type="button"
+            disabled={item.quantity <= 1}
+            aria-label={`One fewer ${item.title}`}
+          >
+            <span className="text-sm font-bold">−</span>
+          </button>
+          <span className="w-8 text-center font-bold text-sm">{item.quantity}</span>
+          <button
+            onClick={() => handleUpdateCartQuantity(item.itemId, item.quantity + 1)}
+            className="flex h-10 w-10 items-center justify-center rounded-lg bg-white border-2 border-primary/20 hover:border-primary/40 transition-colors"
+            type="button"
+            aria-label={`One more ${item.title}`}
+          >
+            <span className="text-sm font-bold">+</span>
+          </button>
+        </div>
+        <span className="text-base font-bold text-primary">
+          ${formatNumber(item.price * item.quantity)}
+        </span>
+      </div>
+    </div>
+  ))
+
+  // Payment method, discount and totals: shown in the cart card and in the phone cart sheet.
+  const renderPosCheckoutDetails = () => (
+    <>
+    {/* Payment Method */}
+    <div className="mb-6">
+      <p className="block text-sm font-bold text-gray-700 mb-3">Payment Method</p>
+      <PaymentMethodPicker value={paymentMethod} onChange={setPaymentMethod} />
+      <PaymentQrPanel method={paymentMethod} amount={totalWithFee} />
+    </div>
+
+    {/* Discount */}
+    <div className="mb-6">
+      <label className="block text-sm font-bold text-gray-700 mb-3">Discount (Optional)</label>
+      <div className="grid grid-cols-2 gap-2 mb-3">
+        <button
+          onClick={() => setDiscountType('percentage')}
+          className={`py-3 rounded-xl text-xs font-bold border-2 transition-all ${
+            discountType === 'percentage'
+              ? 'bg-gradient-to-r from-primary to-secondary text-white border-transparent shadow-md'
+              : 'bg-white text-gray-700 border-primary/20 hover:border-primary/40'
+          }`}
+          type="button"
+        >
+          % Percentage
+        </button>
+        <button
+          onClick={() => setDiscountType('amount')}
+          className={`py-3 rounded-xl text-xs font-bold border-2 transition-all ${
+            discountType === 'amount'
+              ? 'bg-gradient-to-r from-primary to-secondary text-white border-transparent shadow-md'
+              : 'bg-white text-gray-700 border-primary/20 hover:border-primary/40'
+          }`}
+          type="button"
+        >
+          $ Amount
+        </button>
+      </div>
+      <div className="relative">
+        <input
+          type="number"
+          min={0}
+          max={discountType === 'percentage' ? 100 : cartTotal}
+          step={discountType === 'percentage' ? 1 : 0.01}
+          inputMode="decimal"
+          value={discount || ''}
+          onChange={(e) => {
+            // Clamp as typed so the label never reads "150%" while the
+            // maths quietly caps it at 100.
+            const raw = Math.max(0, Number(e.target.value) || 0)
+            setDiscount(discountType === 'percentage' ? Math.min(100, raw) : Math.min(cartTotal, raw))
+          }}
+          placeholder={discountType === 'percentage' ? 'Enter percentage (0-100)' : 'Enter amount'}
+          className="w-full rounded-xl border-2 border-primary/20 px-4 py-2.5 text-sm hover:border-primary/40 focus:border-primary focus:outline-none transition-colors pr-10"
+        />
+        <span className="absolute right-4 top-1/2 -translate-y-1/2 text-sm font-bold text-muted">
+          {discountType === 'percentage' ? '%' : '$'}
+        </span>
+      </div>
+      {discount > 0 && (
+        <p className="text-xs text-green-600 mt-2 font-medium">
+          💰 Discount: -${formatNumber(discountAmount)}
+        </p>
+      )}
+    </div>
+
+    {/* Totals */}
+    <div className="space-y-3 mb-6 p-4 rounded-2xl bg-gradient-to-br from-purple-50 to-pink-50">
+      <div className="flex justify-between text-sm text-gray-700">
+        <span>Subtotal</span>
+        <span className="font-semibold">${formatNumber(cartTotal)}</span>
+      </div>
+      {discount > 0 && (
+        <div className="flex justify-between text-sm text-green-600">
+          <span>Discount ({discountType === 'percentage' ? `${discount}%` : `$${formatNumber(discount)}`})</span>
+          <span className="font-semibold">-${formatNumber(discountAmount)}</span>
+        </div>
+      )}
+      {paymentType === 'Card' && (
+        <div className="flex justify-between text-sm text-amber-600">
+          <span>Card Fee (3%)</span>
+          <span className="font-semibold">${formatNumber(convenienceFee)}</span>
+        </div>
+      )}
+      <div className="flex justify-between text-xl font-bold text-gray-800 pt-3 border-t-2 border-primary/20">
+        <span>Total</span>
+        <span className="gradient-text">${formatNumber(totalWithFee)}</span>
+      </div>
+    </div>
+    </>
+  )
+
   const renderPOS = () => (
     <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 pb-28 lg:pb-0">
       {/* Left Column: Search & Browse */}
@@ -7873,7 +8112,7 @@ export default function DashboardPage() {
               >
                 <option value="">Choose an event...</option>
                 <option value="general">💰 General Sales (No Event)</option>
-                {events
+                {eventsNewestFirst
                   .filter((event) => event.status === 'active' && posEventAllowed(event))
                   .map((event) => (
                     <option key={event.id} value={event.id}>
@@ -7937,10 +8176,13 @@ export default function DashboardPage() {
         )}
 
         {/* Search & Catalog Card */}
-        <div className="panel-card rounded-3xl bg-white p-6 shadow-xl border border-primary/10">
-          <div className="mb-6 flex items-stretch gap-3">
-            <div className="relative flex-1">
+        <div className="panel-card rounded-3xl bg-white p-4 sm:p-6 shadow-xl border border-primary/10">
+          {/* Pinned under the header while the product list scrolls, so Search
+              and Scan are always in reach without scrolling back to the top. */}
+          <div className="sticky top-[71px] z-30 -mx-4 -mt-4 mb-4 flex items-stretch gap-2 rounded-t-3xl border-b border-primary/10 bg-white/95 px-4 py-3 backdrop-blur sm:-mx-6 sm:-mt-6 sm:mb-6 sm:gap-3 sm:px-6 sm:py-4">
+            <div className="relative min-w-0 flex-1">
               <input
+                id="pos-search"
                 type="search"
                 enterKeyHint="search"
                 autoComplete="off"
@@ -7950,7 +8192,7 @@ export default function DashboardPage() {
                 value={searchQuery}
                 onChange={(event) => setSearchQuery(event.target.value)}
                 placeholder="Search title, ISBN, publisher..."
-                className="w-full h-full rounded-2xl border-2 border-primary/20 px-5 py-4 pr-12 text-sm font-medium hover:border-primary/40 focus:border-primary focus:outline-none transition-colors shadow-sm"
+                className="w-full h-full min-h-[52px] rounded-2xl border-2 border-primary/20 px-4 py-3 pr-11 text-base sm:text-sm font-medium hover:border-primary/40 focus:border-primary focus:outline-none transition-colors shadow-sm"
               />
               <div className="absolute right-4 top-1/2 -translate-y-1/2 text-primary/40">
                 <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -7964,10 +8206,11 @@ export default function DashboardPage() {
               type="button"
               onClick={() => setPosScannerOpen(true)}
               title="Scan a book's QR/barcode to add it to the cart"
-              className="flex flex-col items-center justify-center gap-1 whitespace-nowrap rounded-2xl bg-gradient-to-r from-primary to-secondary px-5 text-white shadow-md transition-all hover:-translate-y-0.5 hover:shadow-lg"
+              aria-label="Scan to cart"
+              className="flex min-w-[64px] flex-col items-center justify-center gap-1 whitespace-nowrap rounded-2xl bg-gradient-to-r from-primary to-secondary px-3 text-white shadow-md transition-all hover:-translate-y-0.5 hover:shadow-lg sm:px-5"
             >
               <svg className="h-6 w-6" fill="none" stroke="currentColor" strokeWidth={1.8} viewBox="0 0 24 24" aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" d="M4 7V5a1 1 0 011-1h2m10 0h2a1 1 0 011 1v2m0 10v2a1 1 0 01-1 1h-2M7 20H5a1 1 0 01-1-1v-2M4 12h16" /></svg>
-              <span className="text-[11px] font-bold uppercase tracking-wide">Scan to cart</span>
+              <span className="text-[10px] sm:text-[11px] font-bold uppercase tracking-wide">Scan<span className="hidden sm:inline"> to cart</span></span>
             </button>
           </div>
 
@@ -8044,53 +8287,7 @@ export default function DashboardPage() {
           {/* Cart Items */}
           <div className="space-y-3 mb-6 lg:max-h-[300px] lg:overflow-y-auto lg:pr-2 custom-scrollbar">
             {cartItems.length ? (
-              cartItems.map((item) => (
-                <div key={item.itemId} className="p-3 rounded-xl bg-gradient-to-r from-purple-50/30 to-pink-50/30 border border-primary/10">
-                  <div className="flex items-start justify-between mb-3">
-                    <div className="flex-1 min-w-0 pr-2">
-                      <h4 className="font-bold text-sm text-gray-800 mb-1">{item.title}</h4>
-                      <p className="text-xs text-muted">${formatNumber(item.price)} each</p>
-                    </div>
-                    <button
-                      onClick={() => handleRemoveFromCart(item.itemId)}
-                      className="-mr-1 -mt-1 flex h-10 w-10 shrink-0 items-center justify-center rounded-lg text-red-500 hover:bg-red-50 transition-colors"
-                      type="button"
-                      aria-label={`Remove ${item.title}`}
-                    >
-                      <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                      </svg>
-                    </button>
-                  </div>
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2">
-                      {/* − stops at 1: removing a line is the × button's job, so a
-                          mis-tap can't silently drop a book from the sale. */}
-                      <button
-                        onClick={() => handleUpdateCartQuantity(item.itemId, item.quantity - 1)}
-                        className="flex h-10 w-10 items-center justify-center rounded-lg bg-white border-2 border-primary/20 hover:border-primary/40 transition-colors disabled:opacity-40"
-                        type="button"
-                        disabled={item.quantity <= 1}
-                        aria-label={`One fewer ${item.title}`}
-                      >
-                        <span className="text-sm font-bold">−</span>
-                      </button>
-                      <span className="w-8 text-center font-bold text-sm">{item.quantity}</span>
-                      <button
-                        onClick={() => handleUpdateCartQuantity(item.itemId, item.quantity + 1)}
-                        className="flex h-10 w-10 items-center justify-center rounded-lg bg-white border-2 border-primary/20 hover:border-primary/40 transition-colors"
-                        type="button"
-                        aria-label={`One more ${item.title}`}
-                      >
-                        <span className="text-sm font-bold">+</span>
-                      </button>
-                    </div>
-                    <span className="text-base font-bold text-primary">
-                      ${formatNumber(item.price * item.quantity)}
-                    </span>
-                  </div>
-                </div>
-              ))
+              renderPosCartLines()
             ) : (
               <div className="text-center py-12 flex flex-col items-center">
                 <svg className="h-12 w-12 mb-3 text-primary/30" fill="none" stroke="currentColor" strokeWidth={1.5} viewBox="0 0 24 24" aria-hidden="true">
@@ -8103,91 +8300,7 @@ export default function DashboardPage() {
 
           {cartItems.length > 0 && (
             <>
-              {/* Payment Method */}
-              <div className="mb-6">
-                <p className="block text-sm font-bold text-gray-700 mb-3">Payment Method</p>
-                <PaymentMethodPicker value={paymentMethod} onChange={setPaymentMethod} />
-                <PaymentQrPanel method={paymentMethod} amount={totalWithFee} />
-              </div>
-
-              {/* Discount */}
-              <div className="mb-6">
-                <label className="block text-sm font-bold text-gray-700 mb-3">Discount (Optional)</label>
-                <div className="grid grid-cols-2 gap-2 mb-3">
-                  <button
-                    onClick={() => setDiscountType('percentage')}
-                    className={`py-3 rounded-xl text-xs font-bold border-2 transition-all ${
-                      discountType === 'percentage'
-                        ? 'bg-gradient-to-r from-primary to-secondary text-white border-transparent shadow-md'
-                        : 'bg-white text-gray-700 border-primary/20 hover:border-primary/40'
-                    }`}
-                    type="button"
-                  >
-                    % Percentage
-                  </button>
-                  <button
-                    onClick={() => setDiscountType('amount')}
-                    className={`py-3 rounded-xl text-xs font-bold border-2 transition-all ${
-                      discountType === 'amount'
-                        ? 'bg-gradient-to-r from-primary to-secondary text-white border-transparent shadow-md'
-                        : 'bg-white text-gray-700 border-primary/20 hover:border-primary/40'
-                    }`}
-                    type="button"
-                  >
-                    $ Amount
-                  </button>
-                </div>
-                <div className="relative">
-                  <input
-                    type="number"
-                    min={0}
-                    max={discountType === 'percentage' ? 100 : cartTotal}
-                    step={discountType === 'percentage' ? 1 : 0.01}
-                    inputMode="decimal"
-                    value={discount || ''}
-                    onChange={(e) => {
-                      // Clamp as typed so the label never reads "150%" while the
-                      // maths quietly caps it at 100.
-                      const raw = Math.max(0, Number(e.target.value) || 0)
-                      setDiscount(discountType === 'percentage' ? Math.min(100, raw) : Math.min(cartTotal, raw))
-                    }}
-                    placeholder={discountType === 'percentage' ? 'Enter percentage (0-100)' : 'Enter amount'}
-                    className="w-full rounded-xl border-2 border-primary/20 px-4 py-2.5 text-sm hover:border-primary/40 focus:border-primary focus:outline-none transition-colors pr-10"
-                  />
-                  <span className="absolute right-4 top-1/2 -translate-y-1/2 text-sm font-bold text-muted">
-                    {discountType === 'percentage' ? '%' : '$'}
-                  </span>
-                </div>
-                {discount > 0 && (
-                  <p className="text-xs text-green-600 mt-2 font-medium">
-                    💰 Discount: -${formatNumber(discountAmount)}
-                  </p>
-                )}
-              </div>
-
-              {/* Totals */}
-              <div className="space-y-3 mb-6 p-4 rounded-2xl bg-gradient-to-br from-purple-50 to-pink-50">
-                <div className="flex justify-between text-sm text-gray-700">
-                  <span>Subtotal</span>
-                  <span className="font-semibold">${formatNumber(cartTotal)}</span>
-                </div>
-                {discount > 0 && (
-                  <div className="flex justify-between text-sm text-green-600">
-                    <span>Discount ({discountType === 'percentage' ? `${discount}%` : `$${formatNumber(discount)}`})</span>
-                    <span className="font-semibold">-${formatNumber(discountAmount)}</span>
-                  </div>
-                )}
-                {paymentType === 'Card' && (
-                  <div className="flex justify-between text-sm text-amber-600">
-                    <span>Card Fee (3%)</span>
-                    <span className="font-semibold">${formatNumber(convenienceFee)}</span>
-                  </div>
-                )}
-                <div className="flex justify-between text-xl font-bold text-gray-800 pt-3 border-t-2 border-primary/20">
-                  <span>Total</span>
-                  <span className="gradient-text">${formatNumber(totalWithFee)}</span>
-                </div>
-              </div>
+              {renderPosCheckoutDetails()}
 
               {/* Action Buttons */}
               <div className="space-y-3">
@@ -8246,13 +8359,22 @@ export default function DashboardPage() {
             <span className={`truncate font-bold ${posGeneralWhileEventActive || !selectedEventId ? 'text-amber-700' : 'text-primaryDark'}`}>
               {selectedEventId ? `→ ${posGroupName}` : 'No event selected'}
             </span>
-            <button
-              type="button"
-              onClick={() => document.getElementById('pos-cart')?.scrollIntoView({ behavior: 'smooth' })}
-              className="shrink-0 font-bold text-primary underline underline-offset-2"
-            >
-              Edit cart
-            </button>
+            <div className="flex shrink-0 items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setPosScannerOpen(true)}
+                className="min-h-[36px] rounded-full border border-primary/25 px-3 font-bold text-primaryDark"
+              >
+                Scan
+              </button>
+              <button
+                type="button"
+                onClick={() => setPosCartSheetOpen(true)}
+                className="min-h-[36px] rounded-full bg-primary/10 px-3 font-bold text-primaryDark"
+              >
+                Edit cart
+              </button>
+            </div>
           </div>
           <button
             type="button"
@@ -8272,6 +8394,65 @@ export default function DashboardPage() {
           </button>
         </div>
       )}
+
+      {/* Phone cart sheet: edit quantities, payment and discount right here,
+          instead of scrolling past the whole product list to the cart. */}
+      {posCartSheetOpen && cartItems.length > 0 && (
+        <div className="lg:hidden fixed inset-0 z-[55] flex items-end bg-black/50 backdrop-blur-sm animate-fadeIn" onClick={() => setPosCartSheetOpen(false)}>
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Cart"
+            onClick={(e) => e.stopPropagation()}
+            className="flex max-h-[92dvh] w-full flex-col rounded-t-3xl bg-white shadow-2xl"
+          >
+            <div className="flex items-center justify-between gap-3 border-b border-black/5 px-4 pt-4 pb-3">
+              <div className="min-w-0">
+                <h3 className="text-lg font-bold text-gray-800">
+                  Cart · {cartItems.reduce((sum, item) => sum + item.quantity, 0)} item{cartItems.reduce((sum, item) => sum + item.quantity, 0) !== 1 ? 's' : ''}
+                </h3>
+                <p className="truncate text-xs text-muted">{selectedEventId ? `Recording to ${posGroupName}` : 'No event selected'}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPosCartSheetOpen(false)}
+                aria-label="Close cart"
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border-2 border-primary/20 text-primaryDark"
+              >
+                <svg className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24" aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto overscroll-contain px-4 py-4">
+              <div className="mb-6 space-y-3">{renderPosCartLines()}</div>
+              {renderPosCheckoutDetails()}
+              <button
+                type="button"
+                onClick={() => { setPosCartSheetOpen(false); setShowClearCart(true) }}
+                className="w-full min-h-[44px] rounded-xl border-2 border-red-200 py-3 text-xs font-bold text-red-600"
+              >
+                Clear Cart
+              </button>
+            </div>
+            <div className="border-t border-black/5 px-4 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+              <button
+                type="button"
+                onClick={() => {
+                  setPosCartSheetOpen(false)
+                  if (!selectedEventId) {
+                    document.getElementById('pos-event')?.focus()
+                    return
+                  }
+                  setShowConfirmSale(true)
+                }}
+                className="flex min-h-[52px] w-full items-center justify-between rounded-2xl bg-gradient-to-r from-primary to-secondary px-5 text-white shadow-lg"
+              >
+                <span className="text-sm font-bold">{selectedEventId ? 'Checkout' : 'Select an event first'}</span>
+                <span className="text-lg font-bold">${formatNumber(totalWithFee)}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 
@@ -8283,8 +8464,7 @@ export default function DashboardPage() {
           sales={salesBySeller}
           cashiers={cashiers}
           loading={cashiersLoading}
-          events={[...events]
-            .sort((a, b) => Number(b.status === 'active') - Number(a.status === 'active') || a.name.localeCompare(b.name))
+          events={eventsNewestFirst
             .map((e) => ({ id: e.id, name: e.name, active: e.status === 'active', bookFair: hasEventStock(e) }))}
           onChange={setCashierSource}
         />
@@ -8325,55 +8505,91 @@ export default function DashboardPage() {
           sales={salesBySeller}
           cashiers={cashiers}
           loading={cashiersLoading}
-          events={[...events]
-            .sort((a, b) => Number(b.status === 'active') - Number(a.status === 'active') || a.name.localeCompare(b.name))
+          events={eventsNewestFirst
             .map((e) => ({ id: e.id, name: e.name, active: e.status === 'active', bookFair: hasEventStock(e) }))}
           onChange={setCashierSource}
         />
       )}
 
-      <div className="grid gap-6 lg:grid-cols-[1.1fr_0.9fr]">
-        <div className="panel-card rounded-3xl bg-white p-6 shadow-xl border border-primary/10">
-          <div className="flex items-center justify-between mb-6">
+      <div>
+        <div className="panel-card rounded-3xl bg-white p-4 sm:p-6 shadow-xl border border-primary/10">
+          <div className="flex items-center justify-between mb-4 sm:mb-6">
             <div className="flex items-center gap-3">
               <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-primary/20 to-secondary/20 text-primaryDark">
                 <svg className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth={1.8} viewBox="0 0 24 24" aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z" /></svg>
               </span>
               <div>
                 <h3 className="font-display text-xl gradient-text">All Events</h3>
-                <span className="text-xs font-semibold text-muted">{events.length} total</span>
+                <span className="text-xs font-semibold text-muted">
+                  {filteredEvents.length === events.length ? `${events.length} total · newest first` : `${filteredEvents.length} of ${events.length} shown · newest first`}
+                </span>
               </div>
             </div>
           </div>
-          <div className="grid gap-3 md:grid-cols-2 mb-4">
-            <select
-              value={eventTypeFilter}
-              onChange={(event) =>
-                setEventTypeFilter(event.target.value as typeof eventTypeFilter)
-              }
-              className="w-full rounded-xl border-2 border-primary/20 px-4 py-3 text-sm font-medium hover:border-primary/40 transition-colors"
-            >
-              <option value="All">All types</option>
-              <option value="Bazaar">Bazaar</option>
-              <option value="Bookfair">Bookfair</option>
-              <option value="Jummah Boot">Jummah Boot</option>
-            </select>
-            <div className="grid gap-3 md:grid-cols-2">
+          <div className="mb-4 space-y-3">
+            <div className="relative">
               <input
-                type="date"
-                value={eventDateStart}
-                onChange={(event) => setEventDateStart(event.target.value)}
-                className="w-full rounded-xl border-2 border-primary/20 px-4 py-3 text-sm hover:border-primary/40 transition-colors"
+                type="search"
+                enterKeyHint="search"
+                autoComplete="off"
+                value={eventSearch}
+                onChange={(event) => setEventSearch(event.target.value)}
+                placeholder="Search events by name, location or date..."
+                aria-label="Search events"
+                className="w-full min-h-[48px] rounded-xl border-2 border-primary/20 py-3 pl-11 pr-4 text-sm font-medium hover:border-primary/40 focus:border-primary focus:outline-none transition-colors"
               />
-              <input
-                type="date"
-                value={eventDateEnd}
-                onChange={(event) => setEventDateEnd(event.target.value)}
-                className="w-full rounded-xl border-2 border-primary/20 px-4 py-3 text-sm hover:border-primary/40 transition-colors"
-              />
+              <svg className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-primary/50" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24" aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" /></svg>
             </div>
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+              <select
+                value={eventTypeFilter}
+                onChange={(event) =>
+                  setEventTypeFilter(event.target.value as typeof eventTypeFilter)
+                }
+                aria-label="Event type"
+                className="col-span-2 sm:col-span-1 w-full min-h-[48px] rounded-xl border-2 border-primary/20 px-4 py-3 text-sm font-medium hover:border-primary/40 transition-colors"
+              >
+                <option value="All">All types</option>
+                <option value="Bazaar">Bazaar</option>
+                <option value="Bookfair">Bookfair</option>
+                <option value="Jummah Boot">Jummah Boot</option>
+              </select>
+              <label className="block min-w-0">
+                <span className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-muted">From</span>
+                <input
+                  type="date"
+                  value={eventDateStart}
+                  onChange={(event) => setEventDateStart(event.target.value)}
+                  className="w-full min-w-0 min-h-[48px] rounded-xl border-2 border-primary/20 px-3 py-3 text-sm hover:border-primary/40 transition-colors"
+                />
+              </label>
+              <label className="block min-w-0">
+                <span className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-muted">To</span>
+                <input
+                  type="date"
+                  value={eventDateEnd}
+                  onChange={(event) => setEventDateEnd(event.target.value)}
+                  className="w-full min-w-0 min-h-[48px] rounded-xl border-2 border-primary/20 px-3 py-3 text-sm hover:border-primary/40 transition-colors"
+                />
+              </label>
+            </div>
+            {(eventSearch || eventTypeFilter !== 'All' || eventDateStart || eventDateEnd) && (
+              <button
+                type="button"
+                onClick={() => { setEventSearch(''); setEventTypeFilter('All'); setEventDateStart(''); setEventDateEnd('') }}
+                className="min-h-[40px] rounded-full border border-primary/20 px-4 text-xs font-bold text-primaryDark hover:bg-primary/5"
+              >
+                Clear search and filters
+              </button>
+            )}
           </div>
-          <div className="space-y-4 lg:max-h-[600px] lg:overflow-y-auto lg:pr-2">
+          <div className="space-y-4 lg:max-h-[70vh] lg:overflow-y-auto lg:pr-2">
+            {filteredEvents.length === 0 && !showGeneralSalesCard && (
+              <div className="rounded-2xl border border-dashed border-primary/20 py-10 text-center">
+                <p className="text-sm font-semibold text-gray-700">No events match</p>
+                <p className="mt-1 text-xs text-muted">Try a different search or clear the filters.</p>
+              </div>
+            )}
             {filteredEvents.map((event) => {
               const totalSales = event.sales.reduce((sum, sale) => sum + sale.total, 0)
               return (
@@ -8512,7 +8728,7 @@ export default function DashboardPage() {
             })}
 
             {/* General Sales Card */}
-            {generalSales.length > 0 && (
+            {showGeneralSalesCard && (
               <div className="group rounded-2xl border-2 border-emerald-200 p-5 hover:border-emerald-300 hover:shadow-lg transition-all bg-gradient-to-br from-white to-emerald-50/50">
                 <div className="flex items-start justify-between mb-3">
                   <div className="flex-1">
@@ -11736,8 +11952,26 @@ export default function DashboardPage() {
       {/* Order History Modal */}
       {viewingOrderHistory && (() => {
         const h = viewingOrderHistory
-        const revenue = h.orders.reduce((sum, o) => sum + o.total, 0)
-        const copies = h.orders.reduce((sum, o) => sum + o.items.reduce((s, i) => s + i.quantity, 0), 0)
+        // Orders are newest first, so #1 is the oldest. Numbers are fixed before
+        // filtering, so a search result keeps the number it has in the full list.
+        const numbered = h.orders.map((order, idx) => ({ order, num: h.orders.length - idx }))
+        const q = historySearch.trim().toLowerCase().replace(/^#/, '')
+        const results = !q ? numbered : numbered.filter(({ order, num }) => {
+          const when = new Date(order.timestamp)
+          return [
+            String(num),
+            paymentLabel(order),
+            order.soldByName ?? '',
+            formatNumber(order.total),
+            String(order.total),
+            when.toLocaleDateString([], { month: 'short', day: 'numeric' }),
+            when.toLocaleDateString(),
+            ...order.items.map((i) => i.title)
+          ].some((field) => field.toLowerCase().includes(q))
+        })
+        const shownOrders = results.map((r) => r.order)
+        const revenue = shownOrders.reduce((sum, o) => sum + o.total, 0)
+        const copies = shownOrders.reduce((sum, o) => sum + o.items.reduce((s, i) => s + i.quantity, 0), 0)
         return (
           <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-sm sm:p-4 animate-fadeIn" onClick={() => setViewingOrderHistory(null)}>
             <div
@@ -11783,6 +12017,21 @@ export default function DashboardPage() {
                     </button>
                   </div>
                 )}
+                {h.orders.length > 0 && (
+                  <div className="relative mt-3">
+                    <input
+                      type="search"
+                      enterKeyHint="search"
+                      autoComplete="off"
+                      value={historySearch}
+                      onChange={(e) => setHistorySearch(e.target.value)}
+                      placeholder="Search book, cashier, payment, amount or #"
+                      aria-label="Search orders"
+                      className="w-full min-h-[44px] rounded-xl border-2 border-amber-200 py-2.5 pl-10 pr-3 text-sm focus:border-amber-400 focus:outline-none"
+                    />
+                    <svg className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-amber-600/70" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24" aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" /></svg>
+                  </div>
+                )}
               </div>
 
               {h.orders.length === 0 ? (
@@ -11792,12 +12041,17 @@ export default function DashboardPage() {
                 </div>
               ) : (
                 <>
+                  {q && (
+                    <p className="mb-2 text-xs font-semibold text-amber-800">
+                      {results.length} of {h.orders.length} order{h.orders.length === 1 ? '' : 's'} match &ldquo;{historySearch.trim()}&rdquo;. Totals below are for these orders.
+                    </p>
+                  )}
                   <div className="mb-3 grid grid-cols-4 gap-1.5 text-center">
                     {[
-                      { label: 'Orders', value: String(h.orders.length) },
+                      { label: 'Orders', value: String(shownOrders.length) },
                       { label: 'Revenue', value: `$${formatNumber(revenue)}` },
                       { label: 'Books', value: String(copies) },
-                      { label: 'Avg.', value: `$${formatNumber(revenue / h.orders.length)}` }
+                      { label: 'Avg.', value: `$${formatNumber(shownOrders.length ? revenue / shownOrders.length : 0)}` }
                     ].map((s) => (
                       <div key={s.label} className="min-w-0 rounded-xl bg-amber-50 border border-amber-100 px-1 py-2">
                         <p className="text-[10px] font-bold uppercase tracking-wider text-muted">{s.label}</p>
@@ -11807,8 +12061,17 @@ export default function DashboardPage() {
                   </div>
 
                   {/* One line per order; tap to see the items and the admin actions. */}
+                  {results.length === 0 && (
+                    <div className="rounded-2xl border border-dashed border-amber-200 py-10 text-center">
+                      <p className="text-sm font-semibold text-gray-700">No orders match</p>
+                      <button type="button" onClick={() => setHistorySearch('')} className="mt-2 min-h-[40px] rounded-full border border-amber-200 px-4 text-xs font-bold text-amber-700">
+                        Clear search
+                      </button>
+                    </div>
+                  )}
+                  {results.length > 0 && (
                   <ul className="divide-y divide-amber-100 rounded-2xl border border-amber-100">
-                    {h.orders.map((order, idx) => {
+                    {results.map(({ order, num }) => {
                       const open = historyOpenOrderId === order.id
                       return (
                         <li key={order.id}>
@@ -11820,7 +12083,7 @@ export default function DashboardPage() {
                           >
                             <div className="min-w-0 flex-1">
                               <p className="text-xs text-muted">
-                                <span className="font-bold text-gray-700">#{h.orders.length - idx}</span>
+                                <span className="font-bold text-gray-700">#{num}</span>
                                 {' · '}{new Date(order.timestamp).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}
                                 {' · '}{paymentLabel(order)}
                                 {order.soldByName ? ` · ${order.soldByName}` : ''}
@@ -11871,6 +12134,7 @@ export default function DashboardPage() {
                       )
                     })}
                   </ul>
+                  )}
                 </>
               )}
             </div>

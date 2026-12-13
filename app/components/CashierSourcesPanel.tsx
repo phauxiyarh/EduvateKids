@@ -28,6 +28,7 @@ const money = (n: number) => `$${n.toLocaleString('en-US', { minimumFractionDigi
 export function CashierSourcesPanel({ cashiers, loading, events, onChange, sales }: Props) {
   const [saving, setSaving] = useState<string | null>(null)
   const [error, setError] = useState('')
+  const [showIdle, setShowIdle] = useState(false)
 
   const change = async (uid: string, value: string) => {
     setSaving(uid)
@@ -38,6 +39,14 @@ export function CashierSourcesPanel({ cashiers, loading, events, onChange, sales
   }
 
   const open = events.filter((e) => e.active)
+
+  // Only cashiers who have rung up a sale are listed. The rest sit behind a
+  // toggle, because a new cashier still needs an event before their first sale.
+  // Without sales data every cashier counts as active, so nobody disappears.
+  const hasSold = (uid: string) => !sales || (sales[uid]?.all.orders ?? 0) > 0
+  const active = cashiers.filter((c) => hasSold(c.uid))
+  const idle = cashiers.filter((c) => !hasSold(c.uid))
+  const shown = showIdle ? [...active, ...idle] : active
 
   return (
     <div className="rounded-3xl border border-primary/10 bg-white p-5 sm:p-6 shadow-xl">
@@ -53,8 +62,13 @@ export function CashierSourcesPanel({ cashiers, loading, events, onChange, sales
       ) : cashiers.length === 0 ? (
         <p className="mt-4 text-sm text-muted">No cashier accounts yet.</p>
       ) : (
+        <>
+        {active.length === 0 && !showIdle && (
+          <p className="mt-4 text-sm text-muted">No cashier has made a sale yet.</p>
+        )}
+        {shown.length > 0 && (
         <ul className="mt-4 divide-y divide-black/5">
-          {cashiers.map((c) => {
+          {shown.map((c) => {
             const assigned = c.posEventId ? events.find((e) => e.id === c.posEventId) : undefined
             const stuck = Boolean(c.posEventId) && !assigned?.active
             const sold = sales?.[c.uid]
@@ -101,6 +115,20 @@ export function CashierSourcesPanel({ cashiers, loading, events, onChange, sales
             )
           })}
         </ul>
+        )}
+        {idle.length > 0 && (
+          <button
+            type="button"
+            onClick={() => setShowIdle((v) => !v)}
+            aria-expanded={showIdle}
+            className="mt-3 min-h-[44px] w-full rounded-xl border border-dashed border-primary/30 px-4 text-sm font-bold text-primaryDark hover:bg-primary/5 sm:w-auto"
+          >
+            {showIdle
+              ? `Hide cashiers with no sales (${idle.length})`
+              : `Show ${idle.length} cashier${idle.length === 1 ? '' : 's'} with no sales yet`}
+          </button>
+        )}
+        </>
       )}
     </div>
   )

@@ -32,7 +32,7 @@ import { BookCreditModal } from '../components/BookCreditModal'
 import { computeBookCredit, DEFAULT_CREDIT_RATES, type CreditRates } from '../../lib/bookCredit'
 import { PaymentMethodPicker, PaymentQrPanel } from '../components/PosPayment'
 import { ClearCartDialog } from '../components/ClearCartDialog'
-import { paymentChoiceOf, paymentLabel, paymentOption, paymentTypeFor, type PaymentChoice, type PosPaymentMethod } from '../../lib/posPayment'
+import { PAYMENT_LABEL_ORDER, paymentChoiceOf, paymentLabel, paymentOption, paymentTypeFor, type PaymentChoice, type PosPaymentMethod } from '../../lib/posPayment'
 import { normalizeShelf, shelfSlug, sortShelves, type Shelf } from '../../lib/shelves'
 import {
   blogSlug,
@@ -11972,6 +11972,19 @@ export default function DashboardPage() {
         const shownOrders = results.map((r) => r.order)
         const revenue = shownOrders.reduce((sum, o) => sum + o.total, 0)
         const copies = shownOrders.reduce((sum, o) => sum + o.items.reduce((s, i) => s + i.quantity, 0), 0)
+        // Takings per payment method for the orders shown, so the till can be
+        // checked against cash in hand, Zelle, Cash App and card statements.
+        const byPayment: Record<string, { amount: number; count: number }> = {}
+        for (const o of shownOrders) {
+          const label = paymentLabel(o)
+          const entry = (byPayment[label] ??= { amount: 0, count: 0 })
+          entry.amount += o.total
+          entry.count += 1
+        }
+        const paymentRows = [
+          ...PAYMENT_LABEL_ORDER,
+          ...Object.keys(byPayment).filter((l) => !PAYMENT_LABEL_ORDER.includes(l)).sort()
+        ].filter((l) => byPayment[l]?.count)
         return (
           <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-sm sm:p-4 animate-fadeIn" onClick={() => setViewingOrderHistory(null)}>
             <div
@@ -12059,6 +12072,29 @@ export default function DashboardPage() {
                       </div>
                     ))}
                   </div>
+
+                  {paymentRows.length > 0 && (
+                    <div className="mb-3 rounded-xl border border-amber-100 px-3 py-2.5">
+                      <p className="text-[10px] font-bold uppercase tracking-wider text-muted">By payment</p>
+                      <ul className="mt-1.5 grid grid-cols-2 sm:grid-cols-3 gap-x-4 gap-y-1.5">
+                        {paymentRows.map((label) => {
+                          const { amount, count } = byPayment[label]
+                          const pct = revenue > 0 ? Math.round((amount / revenue) * 100) : 0
+                          return (
+                            <li key={label} className="min-w-0">
+                              <div className="flex items-baseline justify-between gap-2 text-sm">
+                                <span className="truncate font-semibold text-gray-700">{label}</span>
+                                <span className="shrink-0 font-bold text-primaryDark">${formatNumber(amount)}</span>
+                              </div>
+                              <p className="text-[11px] text-muted">
+                                {count} order{count === 1 ? '' : 's'} · {pct}%
+                              </p>
+                            </li>
+                          )
+                        })}
+                      </ul>
+                    </div>
+                  )}
 
                   {/* One line per order; tap to see the items and the admin actions. */}
                   {results.length === 0 && (

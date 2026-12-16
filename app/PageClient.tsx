@@ -6,7 +6,8 @@ import { useEffect, useRef, useState } from 'react'
 import { BookPlaceholder } from './components/BookPlaceholder'
 import { PriceTag } from './components/PriceTag'
 import { NewArrivalBadge } from './components/NewArrivalBadge'
-import { isNewArrival, newArrivalOverride } from '../lib/newArrival'
+import { NewArrivalsShowcase } from './components/NewArrivalsShowcase'
+import { isNewArrival, newArrivalOverride, toMillis } from '../lib/newArrival'
 import { ReadingMattersCard } from './components/ReadingMattersCard'
 import { OPEN_COOKIE_PREFS } from './components/CookieConsent'
 import { collection, getDocs, onSnapshot, query, where } from 'firebase/firestore'
@@ -196,6 +197,8 @@ export default function HomePage({ reviews = [] }: { reviews?: Review[] }) {
   // newly approved review reaches the front page without a redeploy.
   const [liveReviews, setLiveReviews] = useState<Review[] | null>(null)
   const [catalogItems, setCatalogItems] = useState<CatalogItem[]>([])
+  // Every new arrival, newest first, for the showcase slider.
+  const [newArrivals, setNewArrivals] = useState<CatalogItem[]>([])
   const [catalogSlider, setCatalogSlider] = useState<Record<string, number>>({})
   const [expandedItem, setExpandedItem] = useState<CatalogItem | null>(null)
   const [expandedSlider, setExpandedSlider] = useState(0)
@@ -295,6 +298,9 @@ export default function HomePage({ reviews = [] }: { reviews?: Review[] }) {
         const freshIds = new Set(fresh.map((i) => i.id))
         const rest = shuffleArray(items.filter((i) => !freshIds.has(i.id))).slice(0, 10 - fresh.length)
         setCatalogItems(shuffleArray([...fresh, ...rest]))
+        setNewArrivals(
+          items.filter((i) => isNewArrival(i)).sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt))
+        )
       }
     }).catch(() => {})
   }, [])
@@ -513,6 +519,9 @@ export default function HomePage({ reviews = [] }: { reviews?: Review[] }) {
             </div>
           </div>
         </section>
+
+        {/* New arrivals showcase. Renders nothing until there are at least 3. */}
+        <NewArrivalsShowcase items={newArrivals} />
 
         {/* Why choose us — plain, factual statements of what makes the shop
             different. Written as full sentences on purpose: this is the section

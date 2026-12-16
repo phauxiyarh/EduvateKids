@@ -2,13 +2,14 @@
 
 import { useCart } from '../../lib/cart'
 
-type Size = 'card' | 'detail' | 'bar' | 'line'
+type Size = 'card' | 'detail' | 'bar' | 'line' | 'dark'
 
 const NEW_PRICE: Record<Size, string> = {
   card: 'text-base sm:text-xl font-extrabold bg-gradient-to-r from-primary to-secondary bg-clip-text text-transparent',
   detail: 'text-2xl sm:text-3xl font-extrabold bg-gradient-to-r from-primary to-secondary bg-clip-text text-transparent',
   bar: 'text-lg font-bold leading-tight text-primaryDark',
   line: 'text-sm font-bold text-primaryDark',
+  dark: 'text-lg font-semibold text-white',
 }
 
 const OLD_PRICE: Record<Size, string> = {
@@ -16,6 +17,7 @@ const OLD_PRICE: Record<Size, string> = {
   detail: 'text-base sm:text-lg',
   bar: 'text-xs',
   line: 'text-xs',
+  dark: 'text-sm !text-white/45',
 }
 
 /**

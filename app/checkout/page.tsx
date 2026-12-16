@@ -295,7 +295,7 @@ export default function CheckoutPage() {
               <div className="flex justify-between pt-1 text-base font-bold text-primaryDark"><span>Total</span><span>${(serverTotal ?? summary.itemsTotal).toFixed(2)}</span></div>
               {summary.discount > 0 && (
                 <p className="mt-2 rounded-xl bg-emerald-50 px-3 py-2 text-center text-xs font-semibold text-emerald-800">
-                  You&rsquo;re saving ${summary.discount.toFixed(2)} with the {PROMO.label}. No code needed.
+                  You&rsquo;re saving ${summary.discount.toFixed(2)}. No code needed.
                 </p>
               )}
             </div>

@@ -10,7 +10,7 @@ export const PROMO = {
   percent: 10,
   /** Last moment of the sale: end of Friday, January 1, 2027, US Eastern time. */
   endsAt: '2027-01-01T23:59:59-05:00',
-  label: 'New Year Sale',
+  label: 'Sale',
 } as const;
 
 const ENDS_MS = Date.parse(PROMO.endsAt);

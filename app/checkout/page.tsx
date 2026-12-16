@@ -8,6 +8,7 @@ import { Elements, PaymentElement, useStripe, useElements } from '@stripe/react-
 import { httpsCallable } from 'firebase/functions'
 import { functions } from '../../lib/firebase'
 import { useCart } from '../../lib/cart'
+import { PROMO, salePrice } from '../../lib/promo'
 import { trackBeginCheckout, trackPurchase } from '../../lib/analytics'
 import { AddressAutocomplete } from '../components/AddressAutocomplete'
 import logo from '../../assets/logo.png'
@@ -27,7 +28,7 @@ const inputClass =
 type Step = 'address' | 'payment'
 
 export default function CheckoutPage() {
-  const { items, subtotal, count } = useCart()
+  const { items, subtotal, saleSubtotal, discount: cartDiscount, promoActive, promoPercent, count } = useCart()
   const [step, setStep] = useState<Step>('address')
   const [customer, setCustomer] = useState<CustomerInfo>({ name: '', email: '', phone: '' })
   const [address, setAddress] = useState<ShippingAddress>({
@@ -35,7 +36,10 @@ export default function CheckoutPage() {
   })
   const [clientSecret, setClientSecret] = useState<string>('')
   const [serverTotal, setServerTotal] = useState<number | null>(null)
-  const [breakdown, setBreakdown] = useState<{ shippingFee: number; tax: number; shipWeightGrams?: number; shipZone?: number } | null>(null)
+  const [breakdown, setBreakdown] = useState<{
+    subtotal: number; originalSubtotal: number; discount: number; discountPercent: number
+    shippingFee: number; tax: number; shipWeightGrams?: number; shipZone?: number
+  } | null>(null)
   const [creating, setCreating] = useState(false)
   const [error, setError] = useState('')
 
@@ -79,13 +83,25 @@ export default function CheckoutPage() {
         customer,
         shippingAddress,
       })
-      const data = res.data as { clientSecret: string; subtotal: number; shippingFee: number; shipWeightGrams?: number; shipZone?: number; tax: number; total: number; currency: string }
+      const data = res.data as {
+        clientSecret: string; subtotal: number; originalSubtotal?: number; discount?: number; discountPercent?: number
+        shippingFee: number; shipWeightGrams?: number; shipZone?: number; tax: number; total: number; currency: string
+      }
       // Uses the server-priced total, not the display figures, so the funnel
       // value matches what is actually charged.
       trackBeginCheckout(data.total, items.reduce((n, i) => n + i.quantity, 0))
       setClientSecret(data.clientSecret)
       setServerTotal(data.total)
-      setBreakdown({ shippingFee: data.shippingFee, tax: data.tax, shipWeightGrams: data.shipWeightGrams, shipZone: data.shipZone })
+      // The server decides the sale, so once it has priced the order its figures
+      // replace the cart's estimate (a cart opened just before the sale ended
+      // still shows exactly what will be charged).
+      setBreakdown({
+        subtotal: data.subtotal,
+        originalSubtotal: data.originalSubtotal ?? data.subtotal,
+        discount: data.discount ?? 0,
+        discountPercent: data.discountPercent ?? 0,
+        shippingFee: data.shippingFee, tax: data.tax, shipWeightGrams: data.shipWeightGrams, shipZone: data.shipZone,
+      })
       setStep('payment')
     } catch (err) {
       const msg = (err as { message?: string })?.message || 'Could not start checkout. Please try again.'
@@ -94,6 +110,22 @@ export default function CheckoutPage() {
       setCreating(false)
     }
   }
+
+  // Figures for the order summary: the server's once it has priced the order,
+  // the cart's estimate before that.
+  const summary = breakdown
+    ? {
+        regularSubtotal: breakdown.originalSubtotal,
+        discount: breakdown.discount,
+        percent: breakdown.discount > 0 ? breakdown.discountPercent : 0,
+        itemsTotal: breakdown.subtotal,
+      }
+    : {
+        regularSubtotal: subtotal,
+        discount: promoActive ? cartDiscount : 0,
+        percent: promoActive && cartDiscount > 0 ? promoPercent : 0,
+        itemsTotal: promoActive ? saleSubtotal : subtotal,
+      }
 
   // Empty cart guard.
   if (count === 0 && step === 'address') {
@@ -229,18 +261,43 @@ export default function CheckoutPage() {
           <aside className="h-fit rounded-3xl bg-white p-5 sm:p-6 shadow-soft border border-primary/10 lg:sticky lg:top-24">
             <h2 className="font-display text-lg font-bold text-primaryDark">Order Summary</h2>
             <ul className="mt-4 space-y-3">
-              {items.map((i) => (
-                <li key={i.id} className="flex items-center justify-between gap-3 text-sm">
-                  <span className="min-w-0"><span className="line-clamp-1 font-medium text-ink">{i.title}</span><span className="text-xs text-muted">Qty {i.quantity}</span></span>
-                  <span className="font-semibold text-primaryDark">${(i.price * i.quantity).toFixed(2)}</span>
-                </li>
-              ))}
+              {items.map((i) => {
+                const regular = i.price * i.quantity
+                const pct = summary.percent
+                return (
+                  <li key={i.id} className="flex items-center justify-between gap-3 text-sm">
+                    <span className="min-w-0"><span className="line-clamp-1 font-medium text-ink">{i.title}</span><span className="text-xs text-muted">Qty {i.quantity}</span></span>
+                    {pct > 0 ? (
+                      <span className="flex flex-shrink-0 flex-col items-end leading-tight">
+                        <span key={`s-${pct}`} className="sale-price-in font-semibold text-primaryDark">${(salePrice(i.price, pct) * i.quantity).toFixed(2)}</span>
+                        <span className="sale-strike text-xs">${regular.toFixed(2)}</span>
+                      </span>
+                    ) : (
+                      <span className="font-semibold text-primaryDark">${regular.toFixed(2)}</span>
+                    )}
+                  </li>
+                )
+              })}
             </ul>
             <div className="mt-4 space-y-1.5 border-t border-black/5 pt-4 text-sm">
-              <div className="flex justify-between text-muted"><span>Subtotal</span><span>${subtotal.toFixed(2)}</span></div>
+              <div className="flex justify-between text-muted"><span>Subtotal</span><span>${summary.regularSubtotal.toFixed(2)}</span></div>
+              {summary.discount > 0 && (
+                <div className="sale-price-in flex justify-between font-semibold text-emerald-700">
+                  <span className="flex items-center gap-1.5">
+                    <svg className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24" aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" d="M7 7h.01M7 3h5a1.99 1.99 0 011.414.586l7 7a2 2 0 010 2.828l-7 7a2 2 0 01-2.828 0l-7-7A1.994 1.994 0 013 12V7a4 4 0 014-4z" /></svg>
+                    {PROMO.label} ({summary.percent}% off)
+                  </span>
+                  <span>-${summary.discount.toFixed(2)}</span>
+                </div>
+              )}
               <div className="flex justify-between text-muted"><span>Shipping</span><span>{breakdown ? `$${breakdown.shippingFee.toFixed(2)}` : 'Calculated next'}</span></div>
               <div className="flex justify-between text-muted"><span>Tax</span><span>{breakdown ? `$${breakdown.tax.toFixed(2)}` : 'Calculated next'}</span></div>
-              <div className="flex justify-between pt-1 text-base font-bold text-primaryDark"><span>Total</span><span>${(serverTotal ?? subtotal).toFixed(2)}</span></div>
+              <div className="flex justify-between pt-1 text-base font-bold text-primaryDark"><span>Total</span><span>${(serverTotal ?? summary.itemsTotal).toFixed(2)}</span></div>
+              {summary.discount > 0 && (
+                <p className="mt-2 rounded-xl bg-emerald-50 px-3 py-2 text-center text-xs font-semibold text-emerald-800">
+                  You&rsquo;re saving ${summary.discount.toFixed(2)} with the {PROMO.label}. No code needed.
+                </p>
+              )}
             </div>
           </aside>
         </div>

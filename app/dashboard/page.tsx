@@ -80,6 +80,8 @@ import {
 } from '../../lib/summerReminderEmail'
 import { BarcodeScanner } from '../components/BarcodeScanner'
 import { BookPlaceholder } from '../components/BookPlaceholder'
+import { NewArrivalBadge } from '../components/NewArrivalBadge'
+import { isNewArrival, newArrivalOverride, toMillis, NEW_ARRIVAL_DAYS } from '../../lib/newArrival'
 import logo from '../../assets/logo.png'
 import bg1 from '../../assets/bg1.png'
 import design1 from '../../assets/design1.png'
@@ -541,7 +543,11 @@ type CatalogItem = {
    * field edit in the catalog form.
    */
   shelves?: string[]
+  /** "New" tag override: true always, false never, undefined automatic. */
+  newArrival?: boolean
 }
+
+type NewArrivalMode = 'auto' | 'on' | 'off'
 
 const defaultInventory: InventoryItem[] = [
   {
@@ -1206,6 +1212,7 @@ export default function DashboardPage() {
   const [catalogPublisher, setCatalogPublisher] = useState('')
   // Whether the publisher name is shown to shoppers on the storefront.
   const [catalogShowPublisher, setCatalogShowPublisher] = useState(true)
+  const [catalogNewArrival, setCatalogNewArrival] = useState<NewArrivalMode>('auto')
   /** Shelf slugs this product belongs to. A product may sit on several. */
   const [catalogShelves, setCatalogShelves] = useState<string[]>([])
   const [catalogSku, setCatalogSku] = useState('')
@@ -1216,6 +1223,7 @@ export default function DashboardPage() {
   const [catalogExistingImages, setCatalogExistingImages] = useState<string[]>([])
   const [catalogSearch, setCatalogSearch] = useState('')
   const [catalogCategoryFilter, setCatalogCategoryFilter] = useState<'All' | InventoryCategory>('All')
+  const [catalogNewOnly, setCatalogNewOnly] = useState(false)
   // Static /book/<slug> pages are generated at build time, so catalog edits
   // are not on the public site until a rebuild runs. This mirrors
   // system/publishState so the admin can see whether one is pending.
@@ -1459,7 +1467,8 @@ export default function DashboardPage() {
                   : [],
                 sku: data.sku ? String(data.sku) : undefined,
                 images: Array.isArray(data.images) ? data.images : [],
-                createdAt: String(data.createdAt ?? new Date().toISOString())
+                createdAt: String(data.createdAt ?? new Date().toISOString()),
+                newArrival: newArrivalOverride((data as { newArrival?: unknown }).newArrival)
               } as CatalogItem
             }))
             setCatalogItems(loadedCatalog)
@@ -2683,6 +2692,7 @@ export default function DashboardPage() {
     setCatalogPrice('')
     setCatalogPublisher('')
     setCatalogShowPublisher(true)
+    setCatalogNewArrival('auto')
     setCatalogSku('')
     setCatalogQty('')
     setCatalogSellingPrice('')
@@ -2872,7 +2882,8 @@ export default function DashboardPage() {
         createdAt: new Date().toISOString(),
         sku: skuVal,
         shelves: catalogShelves,
-        ...(stockVal !== undefined ? { stock: stockVal } : {})
+        ...(stockVal !== undefined ? { stock: stockVal } : {}),
+        ...(catalogNewArrival !== 'auto' ? { newArrival: catalogNewArrival === 'on' } : {})
       }
 
       setCatalogItems((prev) => [newItem, ...prev])
@@ -2915,6 +2926,7 @@ export default function DashboardPage() {
     setCatalogPrice(String(item.price))
     setCatalogPublisher(item.publisher)
     setCatalogShowPublisher(item.showPublisher !== false)
+    setCatalogNewArrival(item.newArrival === true ? 'on' : item.newArrival === false ? 'off' : 'auto')
     // Prefer sku from the catalog item; else fall back to a linked inventory item by title.
     const linkedInv = inventory.find(
       (i) => (item.sku && (i.sku || '') === item.sku) ||
@@ -2961,16 +2973,21 @@ export default function DashboardPage() {
         shelves: catalogShelves,
         ...(stockVal !== undefined ? { stock: stockVal } : {})
       }
+      const newArrival = catalogNewArrival === 'auto' ? undefined : catalogNewArrival === 'on'
 
       setCatalogItems((prev) =>
         prev.map((item) =>
-          item.id === editingCatalogItem.id ? { ...item, ...updatedFields } : item
+          item.id === editingCatalogItem.id ? { ...item, ...updatedFields, newArrival } : item
         )
       )
       setEditingCatalogItem(null)
       resetCatalogForm()
 
-      await updateDoc(doc(db, 'catalog', editingCatalogItem.id), updatedFields)
+      // "Automatic" removes the override so the date decides again.
+      await updateDoc(doc(db, 'catalog', editingCatalogItem.id), {
+        ...updatedFields,
+        newArrival: newArrival === undefined ? deleteField() : newArrival
+      })
 
       // Linked upsert: if a SKU is provided, mirror this into inventory.
       if (skuVal) {
@@ -4070,15 +4087,33 @@ export default function DashboardPage() {
   }
 
   const filteredCatalogItems = useMemo(() => {
-    return catalogItems.filter((item) => {
+    const list = catalogItems.filter((item) => {
       const matchesSearch = !catalogSearch ||
         item.title.toLowerCase().includes(catalogSearch.toLowerCase()) ||
         item.publisher.toLowerCase().includes(catalogSearch.toLowerCase())
       const itemCategories = Array.isArray(item.category) ? item.category : [item.category]
       const matchesCategory = catalogCategoryFilter === 'All' || itemCategories.includes(catalogCategoryFilter)
-      return matchesSearch && matchesCategory
+      const matchesNew = !catalogNewOnly || isNewArrival(item)
+      return matchesSearch && matchesCategory && matchesNew
     })
-  }, [catalogItems, catalogSearch, catalogCategoryFilter])
+    // New arrivals read newest first; otherwise keep the existing order.
+    return catalogNewOnly ? list.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt)) : list
+  }, [catalogItems, catalogSearch, catalogCategoryFilter, catalogNewOnly])
+
+  const catalogNewCount = useMemo(() => catalogItems.filter((i) => isNewArrival(i)).length, [catalogItems])
+
+  // One-tap "New" tag from the catalog list: sets an explicit override.
+  const setCatalogItemNewArrival = async (item: CatalogItem, value: boolean | undefined) => {
+    const previous = item.newArrival
+    setCatalogItems((prev) => prev.map((i) => (i.id === item.id ? { ...i, newArrival: value } : i)))
+    try {
+      await updateDoc(doc(db, 'catalog', item.id), { newArrival: value === undefined ? deleteField() : value })
+    } catch (err) {
+      console.error('Failed to update New tag', err)
+      setCatalogItems((prev) => prev.map((i) => (i.id === item.id ? { ...i, newArrival: previous } : i)))
+      setCatalogMessage('Could not update the New tag. Please try again.')
+    }
+  }
 
   const inventoryTitles = useMemo(() =>
     [...new Set(inventory.map((i) => i.title).filter(Boolean))].sort(),
@@ -9676,6 +9711,56 @@ export default function DashboardPage() {
             </label>
           </div>
 
+          {/* "New" tag on the storefront: automatic by date, or forced on/off. */}
+          <div className="md:col-span-2">
+            <label className="text-xs font-bold uppercase tracking-wider text-muted mb-2 flex items-center gap-2">
+              New arrival tag
+              {(() => {
+                const showsNow = isNewArrival({
+                  createdAt: editingCatalogItem?.createdAt ?? new Date().toISOString(),
+                  newArrival: catalogNewArrival === 'auto' ? undefined : catalogNewArrival === 'on'
+                })
+                return showsNow ? <NewArrivalBadge variant="inline" /> : <span className="rounded-full bg-black/5 px-2 py-0.5 text-[10px] font-bold normal-case tracking-normal text-muted">Not shown</span>
+              })()}
+            </label>
+            <div role="radiogroup" aria-label="New arrival tag" className="grid grid-cols-3 gap-1 rounded-xl bg-primary/5 p-1">
+              {([
+                ['auto', 'Automatic'],
+                ['on', 'Always show'],
+                ['off', 'Never show']
+              ] as [NewArrivalMode, string][]).map(([mode, label]) => (
+                <button
+                  key={mode}
+                  type="button"
+                  role="radio"
+                  aria-checked={catalogNewArrival === mode}
+                  onClick={() => setCatalogNewArrival(mode)}
+                  className={`min-h-[40px] rounded-lg px-2 text-xs font-bold transition ${
+                    catalogNewArrival === mode
+                      ? mode === 'on'
+                        ? 'bg-gradient-to-r from-emerald-500 to-teal-500 text-white shadow'
+                        : 'bg-white text-primaryDark shadow'
+                      : 'text-muted hover:text-primaryDark'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <p className="mt-1.5 text-[11px] text-muted">
+              {catalogNewArrival === 'auto'
+                ? (() => {
+                    const added = toMillis(editingCatalogItem?.createdAt)
+                    if (!editingCatalogItem || !added) return `Tagged "New" for ${NEW_ARRIVAL_DAYS} days after it is added, then the tag comes off by itself.`
+                    const until = new Date(added + NEW_ARRIVAL_DAYS * 86400000).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' })
+                    return `Added ${new Date(added).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' })}. Tagged "New" until ${until}.`
+                  })()
+                : catalogNewArrival === 'on'
+                  ? 'Shows the New tag and appears under New Arrivals until you change this.'
+                  : 'Never tagged New, even if it was added recently.'}
+            </p>
+          </div>
+
           <div>
             <label className="text-xs font-bold uppercase tracking-wider text-muted mb-2 block">SKU</label>
             <input
@@ -11535,6 +11620,20 @@ export default function DashboardPage() {
               <option key={cat} value={cat}>{cat}</option>
             ))}
           </select>
+          <button
+            type="button"
+            aria-pressed={catalogNewOnly}
+            onClick={() => setCatalogNewOnly((v) => !v)}
+            className={`inline-flex min-h-[48px] items-center gap-1.5 rounded-xl border-2 px-4 text-sm font-bold transition ${
+              catalogNewOnly
+                ? 'border-transparent bg-gradient-to-r from-emerald-500 to-teal-500 text-white shadow'
+                : 'border-emerald-200 bg-emerald-50 text-emerald-700 hover:border-emerald-300'
+            }`}
+          >
+            <svg className="h-4 w-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2l1.9 5.6L19.5 9.5l-5.6 1.9L12 17l-1.9-5.6L4.5 9.5l5.6-1.9z" /></svg>
+            New arrivals
+            <span className={`rounded-full px-1.5 text-[11px] ${catalogNewOnly ? 'bg-white/25' : 'bg-emerald-600/10'}`}>{catalogNewCount}</span>
+          </button>
         </div>
       </div>
 
@@ -11554,6 +11653,7 @@ export default function DashboardPage() {
             >
               {/* Image Slider - book covers show fully (object-contain, no cropping) */}
               <div className="relative aspect-[3/4] bg-gradient-to-br from-purple-50 via-blue-50 to-pink-50 overflow-hidden">
+                {isNewArrival(item) && <NewArrivalBadge />}
                 {item.images.length > 0 ? (
                   <>
                     <div className="relative h-full w-full">
@@ -11666,6 +11766,18 @@ export default function DashboardPage() {
                     >
                       <svg className="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" /></svg>
                       Edit
+                    </button>
+                    <button
+                      onClick={() => setCatalogItemNewArrival(item, !isNewArrival(item))}
+                      title={isNewArrival(item) ? 'Remove the New tag' : 'Tag as New arrival'}
+                      aria-label={isNewArrival(item) ? `Remove the New tag from ${item.title}` : `Tag ${item.title} as a new arrival`}
+                      aria-pressed={isNewArrival(item)}
+                      className={`flex items-center justify-center rounded-lg px-2 py-1.5 text-xs font-bold border transition-all duration-300 hover:-translate-y-0.5 active:scale-95 ${
+                        isNewArrival(item) ? 'border-emerald-300 bg-emerald-50 text-emerald-600' : 'border-black/10 text-muted hover:text-emerald-600'
+                      }`}
+                      type="button"
+                    >
+                      <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill={isNewArrival(item) ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth={1.8} aria-hidden="true"><path strokeLinejoin="round" d="M12 2l1.9 5.6L19.5 9.5l-5.6 1.9L12 17l-1.9-5.6L4.5 9.5l5.6-1.9z" /></svg>
                     </button>
                     <button
                       onClick={() => { if (confirm('Delete this item? This cannot be undone.')) handleDeleteCatalogItem(item.id) }}

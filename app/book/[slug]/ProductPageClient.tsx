@@ -5,6 +5,9 @@ import { useEffect, useState } from 'react'
 import { useCart } from '../../../lib/cart'
 import type { CatalogProduct } from '../../../lib/catalogBuild'
 import { BookPlaceholder } from '../../components/BookPlaceholder'
+import { PriceTag } from '../../components/PriceTag'
+import { NewArrivalBadge } from '../../components/NewArrivalBadge'
+import { isNewArrival } from '../../../lib/newArrival'
 import { PreorderModal } from '../../components/PreorderModal'
 import { SiteHeader } from '../../components/SiteChrome'
 import { trackViewItem } from '../../../lib/analytics'
@@ -27,6 +30,12 @@ export default function ProductPageClient({
   const [activeImage, setActiveImage] = useState(0)
   const [added, setAdded] = useState(false)
   const [preorderOpen, setPreorderOpen] = useState(false)
+  // Worked out after mount: the page is built ahead of time, and the tag must
+  // reflect today's date rather than the build date.
+  const [isNew, setIsNew] = useState(false)
+  useEffect(() => {
+    setIsNew(isNewArrival(product))
+  }, [product])
 
   // Feeds GA4's standard ecommerce funnel: view_item -> add_to_cart ->
   // begin_checkout -> purchase. add_to_cart is reported from the cart itself.
@@ -105,6 +114,7 @@ export default function ProductPageClient({
 
           {/* Details */}
           <div>
+            {isNew && <NewArrivalBadge variant="inline" className="mb-3" />}
             <h1 className="font-display text-3xl sm:text-4xl font-bold leading-tight text-primaryDark">
               {product.title}
             </h1>
@@ -127,7 +137,7 @@ export default function ProductPageClient({
               ))}
             </div>
 
-            <p className="mt-6 text-3xl font-bold text-primaryDark">${product.price.toFixed(2)}</p>
+            <p className="mt-6"><PriceTag price={product.price} size="detail" showChip /></p>
 
             <p className={`mt-2 text-sm font-semibold ${inStock ? 'text-green-700' : 'text-red-600'}`}>
               {inStock ? 'In stock, ready to ship' : 'Currently out of stock'}
@@ -196,7 +206,7 @@ export default function ProductPageClient({
         <div className="mx-auto flex w-full max-w-6xl items-center gap-3">
           <div className="min-w-0 flex-1">
             <p className="truncate text-xs text-muted">{product.title}</p>
-            <p className="text-lg font-bold leading-tight text-primaryDark">${product.price.toFixed(2)}</p>
+            <p className="leading-tight"><PriceTag price={product.price} size="bar" /></p>
           </div>
           <button
             type="button"

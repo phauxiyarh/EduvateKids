@@ -626,3 +626,178 @@ textarea:focus-visible,
   html.label-printing #label-print-root p + img ~ p { display: none; }
   html.label-printing #label-print-root img { display: block; height: auto; margin: 0 auto; }
 }
+
+/* ───────────────────────────────────────────────
+   Storewide sale: price tags, popup, reopen pill
+   ─────────────────────────────────────────────── */
+
+.sale-strike {
+  position: relative;
+  color: #9ca3af;
+  font-weight: 600;
+  white-space: nowrap;
+}
+/* Hand-drawn style strike that sweeps across once. */
+.sale-strike::after {
+  content: '';
+  position: absolute;
+  left: -2px;
+  right: -2px;
+  top: 52%;
+  height: 2px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, #ec4899, #f43f5e);
+  transform: rotate(-8deg) scaleX(0);
+  transform-origin: left center;
+  animation: sale-strike-in 0.55s 0.15s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+@keyframes sale-strike-in {
+  to { transform: rotate(-8deg) scaleX(1); }
+}
+
+.sale-price-in {
+  display: inline-block;
+  animation: sale-pop 0.5s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+@keyframes sale-pop {
+  from { opacity: 0; transform: translateY(4px) scale(0.9); }
+  to { opacity: 1; transform: none; }
+}
+
+.sale-chip {
+  background: linear-gradient(135deg, #f43f5e, #ec4899 55%, #a855f7);
+  background-size: 200% 200%;
+  animation: gradient-shift 4s ease infinite;
+}
+
+/* Popup */
+.sale-backdrop {
+  animation: fadeIn 0.35s ease-out both;
+}
+.sale-backdrop.is-closing {
+  animation: sale-fade-out 0.25s ease-in forwards;
+}
+@keyframes sale-fade-out {
+  to { opacity: 0; }
+}
+.sale-card {
+  animation: sale-card-in 0.7s cubic-bezier(0.16, 1, 0.3, 1) both;
+  transform-style: preserve-3d;
+  transition: transform 0.25s ease-out;
+}
+.sale-backdrop.is-closing .sale-card {
+  animation: sale-card-out 0.25s ease-in forwards;
+}
+@keyframes sale-card-in {
+  from { opacity: 0; transform: translateY(40px) scale(0.92) rotateX(8deg); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes sale-card-out {
+  to { opacity: 0; transform: translateY(24px) scale(0.96); }
+}
+.sale-gold {
+  background: linear-gradient(100deg, #fde68a 0%, #fbbf24 30%, #fff7d6 48%, #f59e0b 66%, #fde68a 100%);
+  background-size: 250% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: sale-shimmer 3.2s linear infinite;
+}
+@keyframes sale-shimmer {
+  from { background-position: 100% 0; }
+  to { background-position: -150% 0; }
+}
+.sale-glow {
+  animation: sale-glow 5s ease-in-out infinite;
+}
+@keyframes sale-glow {
+  0%, 100% { opacity: 0.55; transform: scale(1); }
+  50% { opacity: 0.9; transform: scale(1.12); }
+}
+.sale-spark {
+  position: absolute;
+  border-radius: 9999px;
+  background: radial-gradient(circle, #fff 0%, rgba(253, 230, 138, 0.9) 35%, transparent 70%);
+  animation: sale-twinkle var(--d, 3s) var(--delay, 0s) ease-in-out infinite;
+  pointer-events: none;
+}
+@keyframes sale-twinkle {
+  0%, 100% { opacity: 0; transform: translateY(0) scale(0.4); }
+  50% { opacity: 1; transform: translateY(-14px) scale(1); }
+}
+.sale-confetti {
+  position: absolute;
+  top: -12px;
+  width: 7px;
+  height: 12px;
+  border-radius: 2px;
+  opacity: 0;
+  animation: sale-confetti var(--d, 2.6s) var(--delay, 0s) cubic-bezier(0.25, 0.6, 0.4, 1) forwards;
+  pointer-events: none;
+}
+@keyframes sale-confetti {
+  0% { opacity: 0; transform: translate3d(0, 0, 0) rotate(0deg); }
+  10% { opacity: 1; }
+  100% { opacity: 0; transform: translate3d(var(--x, 0px), 420px, 0) rotate(var(--r, 540deg)); }
+}
+.sale-tick {
+  animation: sale-tick 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+}
+@keyframes sale-tick {
+  from { opacity: 0.2; transform: translateY(-40%); }
+  to { opacity: 1; transform: none; }
+}
+.sale-pill {
+  animation: sale-pill-in 0.6s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+@keyframes sale-pill-in {
+  from { opacity: 0; transform: translateY(24px) scale(0.85); }
+  to { opacity: 1; transform: none; }
+}
+.sale-pill-ring {
+  animation: pulse-glow 2.8s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sale-strike::after { animation: none; transform: rotate(-8deg) scaleX(1); }
+  .sale-price-in, .sale-card, .sale-backdrop, .sale-tick, .sale-pill { animation: none; }
+  .sale-gold, .sale-chip, .sale-glow, .sale-pill-ring { animation: none; }
+  .sale-spark, .sale-confetti { display: none; }
+  .sale-card { transition: none; }
+}
+
+/* New-arrival tag */
+.new-badge {
+  background: linear-gradient(120deg, #059669, #10b981 45%, #14b8a6);
+  animation: new-badge-in 0.6s cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+.new-badge::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(110deg, transparent 30%, rgba(255, 255, 255, 0.65) 50%, transparent 70%);
+  transform: translateX(-120%);
+  animation: new-badge-shine 3.6s 0.8s ease-in-out infinite;
+}
+.new-badge-star {
+  animation: new-badge-twinkle 2.4s ease-in-out infinite;
+}
+@keyframes new-badge-in {
+  from { opacity: 0; transform: scale(0.6) rotate(-8deg); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes new-badge-shine {
+  0%, 60% { transform: translateX(-120%); }
+  100% { transform: translateX(120%); }
+}
+@keyframes new-badge-twinkle {
+  0%, 100% { transform: scale(1) rotate(0deg); }
+  50% { transform: scale(1.2) rotate(18deg); }
+}
+.new-filter-chip {
+  background: linear-gradient(120deg, #ecfdf5, #d1fae5);
+}
+@media (prefers-reduced-motion: reduce) {
+  .new-badge, .new-badge-star { animation: none; }
+  .new-badge::after { display: none; }
+}

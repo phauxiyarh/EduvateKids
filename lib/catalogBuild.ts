@@ -39,6 +39,10 @@ export type CatalogProduct = {
    */
   hostedImages: string[]
   stock?: number
+  /** When the item was added (ISO string, '' if unknown). Drives the "New" tag. */
+  createdAt: string
+  /** Admin override for the "New" tag; undefined means automatic. */
+  newArrival?: boolean
   /** Slugs of the shelves this product appears on. Empty is normal. */
   shelves: string[]
 }
@@ -147,6 +151,8 @@ export async function getCatalogProducts(): Promise<CatalogProduct[]> {
           images: toArray(d.images),
           hostedImages: toArray(d.images).filter((u) => /^https?:\/\//i.test(u)),
           stock: typeof d.stock === 'number' ? (d.stock as number) : undefined,
+          createdAt: typeof d.createdAt === 'string' ? d.createdAt : '',
+          ...(d.newArrival === true || d.newArrival === false ? { newArrival: d.newArrival as boolean } : {}),
           shelves: toArray(d.shelves)
         })
       }

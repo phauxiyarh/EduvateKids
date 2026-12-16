@@ -36,6 +36,7 @@ import { seedReviews } from './seedReviews';
 import { DEFAULT_REMINDER_CONTENT, normalizeReminderContent } from './summerReminderEmail';
 import { validateUsAddress } from './address';
 import { priceCart, finalizeOrder } from './orders';
+import { activePromoPercent } from './promo';
 import { sendOrderNotification, sendBookRequestNotification, sendCustomerPurchaseEmail, sendSummerReminderBroadcast, loadReminderContent } from './email';
 import { registerReader, logBook, editBook, deleteBook, resendReaderWelcome, setBookValidity, setReaderEligibility, type RegisterInput, type LogBookInput, type EditBookInput } from './summer';
 import type { CreatePaymentInput, CustomerInfo, ShippingAddress, OrderItem } from './types';
@@ -102,7 +103,7 @@ function orderMetadata(
   items: OrderItem[],
   customer: CustomerInfo,
   addr: ShippingAddress,
-  breakdown: { subtotal: number; shippingFee: number; total: number; currency: string }
+  breakdown: { subtotal: number; shippingFee: number; total: number; currency: string; discountPercent: number }
 ): Record<string, string> {
   return {
     ek_items: JSON.stringify(items.map((i) => ({ id: i.id, q: i.quantity }))).slice(0, 480),
@@ -112,6 +113,9 @@ function orderMetadata(
     ek_shipping: String(breakdown.shippingFee),
     ek_total: String(breakdown.total),
     ek_currency: breakdown.currency,
+    // The sale percent this payment was priced with. Finalize re-prices from
+    // this, not the clock, so a late webhook records what was actually charged.
+    ek_discount_pct: String(breakdown.discountPercent),
   };
 }
 
@@ -126,7 +130,7 @@ export const createStripePaymentIntent = onCall(
     const data = request.data as CreatePaymentInput;
     assertValidPayload(data);
 
-    const priced = await priceCart(db, data.items, data.shippingAddress.state);
+    const priced = await priceCart(db, data.items, data.shippingAddress.state, true, activePromoPercent());
 
     if (!stripeConfigured()) {
       throw new HttpsError(
@@ -156,6 +160,9 @@ export const createStripePaymentIntent = onCall(
     return {
       clientSecret: intent.client_secret,
       subtotal: priced.subtotal,
+      originalSubtotal: priced.originalSubtotal,
+      discount: priced.discount,
+      discountPercent: priced.discountPercent,
       shippingFee: priced.shippingFee,
       shipWeightGrams: priced.shipWeightGrams,
       shipZone: priced.shipZone,
@@ -206,7 +213,8 @@ export const stripeWebhook = onRequest(
           db,
           lines.map((l) => ({ id: l.id, quantity: l.q })),
           shippingAddress.state,
-          false
+          false,
+          Number(md.ek_discount_pct || 0)
         );
 
         const result = await finalizeOrder(db, {
@@ -215,6 +223,8 @@ export const stripeWebhook = onRequest(
           status: 'paid',
           items: priced.items,
           subtotal: priced.subtotal,
+          discount: priced.discount,
+          discountPercent: priced.discountPercent,
           shippingFee: priced.shippingFee,
           shipWeightGrams: priced.shipWeightGrams,
           shipZone: priced.shipZone,
@@ -234,6 +244,8 @@ export const stripeWebhook = onRequest(
             orderId: result.orderId,
             items: priced.items,
             subtotal: priced.subtotal,
+            discount: priced.discount,
+            discountPercent: priced.discountPercent,
             shippingFee: priced.shippingFee,
             shipWeightGrams: priced.shipWeightGrams,
             shipZone: priced.shipZone,
@@ -285,10 +297,11 @@ export const finalizeStripeOrder = onCall(
       const customer = JSON.parse(md.ek_customer || '{}') as CustomerInfo;
       const shippingAddress = JSON.parse(md.ek_address || '{}') as ShippingAddress;
       // Finalize after payment: don't block on stock (customer already paid).
-      const priced = await priceCart(db, lines.map((l) => ({ id: l.id, quantity: l.q })), shippingAddress.state, false);
+      const priced = await priceCart(db, lines.map((l) => ({ id: l.id, quantity: l.q })), shippingAddress.state, false, Number(md.ek_discount_pct || 0));
       const result = await finalizeOrder(db, {
         paymentRef: pi.id, provider: 'stripe', status: 'paid',
         items: priced.items, subtotal: priced.subtotal, shippingFee: priced.shippingFee,
+        discount: priced.discount, discountPercent: priced.discountPercent,
         shipWeightGrams: priced.shipWeightGrams, shipZone: priced.shipZone,
         tax: priced.tax, total: priced.total, currency: priced.currency,
         customer, shippingAddress, live: pi.livemode,
@@ -296,6 +309,7 @@ export const finalizeStripeOrder = onCall(
       if (result.created) {
         await sendOrderNotification({
           orderId: result.orderId, items: priced.items, subtotal: priced.subtotal,
+          discount: priced.discount, discountPercent: priced.discountPercent,
           shippingFee: priced.shippingFee, shipWeightGrams: priced.shipWeightGrams, shipZone: priced.shipZone,
           tax: priced.tax, total: priced.total,
           currency: priced.currency, customer, shippingAddress, paymentRef: pi.id, live: pi.livemode,
@@ -589,6 +603,8 @@ export const sendPurchaseEmail = onCall({ secrets: [RESEND_API_KEY], cors: ALLOW
   const o = snap.data() as {
     items?: OrderItem[];
     subtotal?: number;
+    discount?: number;
+    discountPercent?: number;
     shippingFee?: number;
     tax?: number;
     total?: number;
@@ -604,6 +620,8 @@ export const sendPurchaseEmail = onCall({ secrets: [RESEND_API_KEY], cors: ALLOW
       orderId,
       items: Array.isArray(o.items) ? o.items : [],
       subtotal: Number(o.subtotal ?? 0),
+      discount: Number(o.discount ?? 0),
+      discountPercent: Number(o.discountPercent ?? 0),
       shippingFee: Number(o.shippingFee ?? 0),
       tax: Number(o.tax ?? 0),
       total: Number(o.total ?? 0),

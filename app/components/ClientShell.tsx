@@ -4,6 +4,7 @@ import type { ReactNode } from 'react'
 import { CartProvider } from '../../lib/cart'
 import { CartDrawer } from './CartDrawer'
 import { CookieConsent } from './CookieConsent'
+import { SalePopup } from './SalePopup'
 
 /**
  * Global client shell: provides cart context to the whole app and renders the
@@ -16,6 +17,7 @@ export function ClientShell({ children }: { children: ReactNode }) {
       {children}
       <CartDrawer />
       <CookieConsent />
+      <SalePopup />
     </CartProvider>
   )
 }

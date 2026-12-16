@@ -73,10 +73,20 @@ export async function priceCart(
   // Block the sale on insufficient stock BEFORE payment. At finalize (after the
   // customer has already paid) pass false so a paid order is always recorded
   // rather than lost, stock is reconciled via inventory decrement instead.
-  enforceStock = true
+  enforceStock = true,
+  // Percent off every item (the storewide sale). The caller decides it: the
+  // clock when a payment is created, the PaymentIntent's metadata when an order
+  // is finalized, so an order paid during the sale is recorded at the price
+  // actually charged even if the webhook lands after the sale ends.
+  discountPercent = 0
 ): Promise<{
   items: OrderItem[];
   subtotal: number;
+  /** Subtotal at regular prices, before the sale. Equals subtotal with no sale. */
+  originalSubtotal: number;
+  /** Amount taken off by the sale (originalSubtotal - subtotal). */
+  discount: number;
+  discountPercent: number;
   shippingFee: number;
   shipWeightGrams: number;
   shipZone: number;
@@ -88,6 +98,7 @@ export async function priceCart(
     throw new Error('Cart is empty.');
   }
 
+  const pct = Number.isFinite(discountPercent) && discountPercent > 0 && discountPercent < 100 ? discountPercent : 0;
   const ship = shippingParams();
   const defaultItemGrams = ship.defaultItemWeightKg * 1000;
 
@@ -102,8 +113,10 @@ export async function priceCart(
     const isPurchasable = data.isPurchasable !== false; // default purchasable unless explicitly false
     if (!isPurchasable) throw new Error(`Item not purchasable: ${line.id}`);
 
-    const unitPrice = Number(data.price ?? 0);
-    if (!(unitPrice > 0)) throw new Error(`Item has no price: ${line.id}`);
+    const regularPrice = Number(data.price ?? 0);
+    if (!(regularPrice > 0)) throw new Error(`Item has no price: ${line.id}`);
+    // Rounded per unit, the same way the storefront shows it (lib/promo.ts).
+    const unitPrice = pct ? round2(regularPrice * (1 - pct / 100)) : regularPrice;
 
     const stock = data.stock ?? data.quantity;
     if (enforceStock && stock !== undefined && Number(stock) < qty) {
@@ -134,15 +147,22 @@ export async function priceCart(
       quantity: qty,
       unitPrice: round2(unitPrice),
       lineTotal: round2(unitPrice * qty),
+      ...(pct ? { originalUnitPrice: round2(regularPrice) } : {}),
       weightGrams: Math.round(unitGrams),
     });
   }
 
   const subtotal = round2(items.reduce((s, i) => s + i.lineTotal, 0));
+  const originalSubtotal = round2(
+    items.reduce((s, i) => s + (i.originalUnitPrice ?? i.unitPrice) * i.quantity, 0)
+  );
+  const discount = round2(originalSubtotal - subtotal);
 
   const shipCalc = computeShipping({
     contentGrams,
-    subtotal,
+    // Free shipping is judged on regular prices, so the sale never pushes a
+    // basket that used to ship free back under the threshold.
+    subtotal: originalSubtotal,
     state: destinationState,
     params: ship,
   });
@@ -155,6 +175,9 @@ export async function priceCart(
   return {
     items,
     subtotal,
+    originalSubtotal,
+    discount,
+    discountPercent: pct,
     shippingFee: shipCalc.fee,
     shipWeightGrams: Math.round(contentGrams),
     shipZone: shipCalc.zone,
@@ -178,6 +201,8 @@ export async function finalizeOrder(
     status: Order['status'];
     items: OrderItem[];
     subtotal: number;
+    discount?: number;
+    discountPercent?: number;
     shippingFee: number;
     shipWeightGrams?: number;
     shipZone?: number;
@@ -252,6 +277,7 @@ export async function finalizeOrder(
     const order: Order = {
       items: params.items,
       subtotal: params.subtotal,
+      ...(params.discount ? { discount: params.discount, discountPercent: params.discountPercent ?? 0 } : {}),
       shippingFee: params.shippingFee,
       ...(params.shipWeightGrams !== undefined ? { shipWeightGrams: params.shipWeightGrams } : {}),
       ...(params.shipZone !== undefined ? { shipZone: params.shipZone } : {}),

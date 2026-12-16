@@ -26,8 +26,9 @@ export interface OrderItem {
   sku?: string;          // shared SKU that links catalog <-> inventory
   title: string;
   quantity: number;
-  unitPrice: number; // authoritative price from Firestore at purchase time
+  unitPrice: number; // authoritative price charged per unit (after any sale)
   lineTotal: number;
+  originalUnitPrice?: number; // regular price, present only when a sale applied
   weightGrams?: number; // per-unit weight used for shipping (0 if unknown)
 }
 
@@ -48,7 +49,9 @@ export interface CustomerInfo {
 
 export interface Order {
   items: OrderItem[];
-  subtotal: number;
+  subtotal: number;          // after any sale discount
+  discount?: number;         // amount the storewide sale took off (subtotal is already net of it)
+  discountPercent?: number;
   shippingFee: number;
   shipWeightGrams?: number; // cumulative content weight used for shipping
   shipZone?: number;        // distance zone (1..8) used for shipping

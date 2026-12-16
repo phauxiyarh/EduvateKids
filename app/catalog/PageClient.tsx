@@ -12,6 +12,9 @@ import { EventNavDropdown } from '../components/EventNavDropdown'
 import { HeaderCart } from '../components/HeaderCart'
 import { OPEN_COOKIE_PREFS } from '../components/CookieConsent'
 import { BookPlaceholder } from '../components/BookPlaceholder'
+import { PriceTag } from '../components/PriceTag'
+import { NewArrivalBadge } from '../components/NewArrivalBadge'
+import { isNewArrival, newArrivalOverride, toMillis } from '../../lib/newArrival'
 import { PreorderModal, type PreorderBook } from '../components/PreorderModal'
 import logo from '../../assets/logo.png'
 import { SiteFooterFull } from '../components/SiteFooterFull'
@@ -31,7 +34,13 @@ type CatalogItem = {
   // Mirrored stock count from inventory (see functions/src/orders.ts). When
   // undefined the book is treated as available (no stock tracking on that item).
   stock?: number
+  createdAt?: unknown
+  /** Admin override for the "New" tag; undefined means automatic. */
+  newArrival?: boolean
 }
+
+/** Filter chip that lists new arrivals (also reachable as /catalog?filter=new). */
+const NEW_FILTER = 'New Arrivals'
 
 /** A catalog item is out of stock only when it has a tracked stock of 0 or less. */
 function isOutOfStock(item: { stock?: number }): boolean {
@@ -114,6 +123,7 @@ function CatalogInner() {
   const [catalogItems, setCatalogItems] = useState<CatalogItem[]>([])
   const [catalogSlider, setCatalogSlider] = useState<Record<string, number>>({})
   const [catalogFilter, setCatalogFilter] = useState<string>('All')
+  const filterParamApplied = useRef(false)
   const [searchQuery, setSearchQuery] = useState('')
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   // Book a shopper is trying to pre-order because it's out of stock.
@@ -167,7 +177,9 @@ function CatalogInner() {
             publisher: String(data.publisher ?? ''),
             showPublisher: data.showPublisher !== false, // default visible
             images: Array.isArray(data.images) ? data.images : [],
-            stock: rawStock === undefined || rawStock === null ? undefined : Number(rawStock)
+            stock: rawStock === undefined || rawStock === null ? undefined : Number(rawStock),
+            createdAt: data.createdAt,
+            newArrival: newArrivalOverride(data.newArrival)
           } as CatalogItem
         })
         setCatalogItems(items)
@@ -175,13 +187,27 @@ function CatalogInner() {
     }).catch(() => {})
   }, [])
 
-  const allCategories = ['All', ...new Set(catalogItems.flatMap((i) => i.category))]
+  // /catalog?filter=new opens straight on the new arrivals (used by links).
+  useEffect(() => {
+    if (filterParamApplied.current) return
+    filterParamApplied.current = true
+    if (searchParams.get('filter') === 'new') setCatalogFilter(NEW_FILTER)
+  }, [searchParams])
+
+  const newArrivalCount = catalogItems.filter((i) => isNewArrival(i)).length
+  const allCategories = ['All', ...(newArrivalCount > 0 ? [NEW_FILTER] : []), ...new Set(catalogItems.flatMap((i) => i.category))]
   const normalizedQuery = searchQuery.trim().toLowerCase()
   const filteredItems = catalogItems.filter((item) => {
-    const matchesCategory = catalogFilter === 'All' || item.category.includes(catalogFilter)
+    const matchesCategory =
+      catalogFilter === 'All' ||
+      (catalogFilter === NEW_FILTER ? isNewArrival(item) : item.category.includes(catalogFilter))
     const matchesSearch = normalizedQuery === '' || item.title.toLowerCase().includes(normalizedQuery)
     return matchesCategory && matchesSearch
   })
+  // New arrivals read newest first.
+  if (catalogFilter === NEW_FILTER) {
+    filteredItems.sort((a, b) => toMillis(b.createdAt) - toMillis(a.createdAt))
+  }
 
   return (
     <div className="min-h-screen text-ink bg-gradient-to-br from-purple-50/50 via-white to-pink-50/50">
@@ -236,20 +262,39 @@ function CatalogInner() {
 
           {/* Category filter */}
           <div className="flex flex-wrap justify-center gap-2 mb-10">
-            {allCategories.map((cat) => (
-              <button
-                key={cat}
-                type="button"
-                onClick={() => setCatalogFilter(cat)}
-                className={`rounded-full px-5 py-2 text-sm font-semibold transition-all duration-300 ${
-                  catalogFilter === cat
-                    ? 'bg-gradient-to-r from-primary to-secondary text-white shadow-lg'
-                    : 'bg-gray-100 text-muted hover:bg-gray-200 hover:-translate-y-0.5'
-                }`}
-              >
-                {cat}
-              </button>
-            ))}
+            {allCategories.map((cat) =>
+              cat === NEW_FILTER ? (
+                <button
+                  key={cat}
+                  type="button"
+                  aria-pressed={catalogFilter === cat}
+                  onClick={() => setCatalogFilter(cat)}
+                  className={`group inline-flex items-center gap-1.5 rounded-full px-5 py-2 text-sm font-semibold transition-all duration-300 ${
+                    catalogFilter === cat
+                      ? 'bg-gradient-to-r from-emerald-500 to-teal-500 text-white shadow-lg shadow-emerald-500/30'
+                      : 'new-filter-chip border border-emerald-200 text-emerald-700 hover:-translate-y-0.5 hover:shadow-md'
+                  }`}
+                >
+                  <svg className="new-badge-star h-4 w-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2l1.9 5.6L19.5 9.5l-5.6 1.9L12 17l-1.9-5.6L4.5 9.5l5.6-1.9z" /></svg>
+                  {cat}
+                  <span className={`rounded-full px-1.5 text-[11px] font-bold ${catalogFilter === cat ? 'bg-white/25' : 'bg-emerald-600/10'}`}>{newArrivalCount}</span>
+                </button>
+              ) : (
+                <button
+                  key={cat}
+                  type="button"
+                  aria-pressed={catalogFilter === cat}
+                  onClick={() => setCatalogFilter(cat)}
+                  className={`rounded-full px-5 py-2 text-sm font-semibold transition-all duration-300 ${
+                    catalogFilter === cat
+                      ? 'bg-gradient-to-r from-primary to-secondary text-white shadow-lg'
+                      : 'bg-gray-100 text-muted hover:bg-gray-200 hover:-translate-y-0.5'
+                  }`}
+                >
+                  {cat}
+                </button>
+              )
+            )}
           </div>
 
           {/* Active filter / search context (product count intentionally omitted) */}
@@ -274,6 +319,7 @@ function CatalogInner() {
               >
                 {/* Image */}
                 <div className="relative aspect-[3/4] bg-gradient-to-br from-purple-50 via-blue-50 to-pink-50 overflow-hidden">
+                  {isNewArrival(item) && <NewArrivalBadge />}
                   {item.images.length > 0 ? (
                     <>
                       <div className="relative h-full w-full">
@@ -370,7 +416,7 @@ function CatalogInner() {
                   <h3 className="font-display text-sm sm:text-base font-bold text-primaryDark leading-snug line-clamp-2 min-h-[2.5rem] sm:min-h-[3rem]">{item.title}</h3>
                   <p className="mt-1 sm:mt-1.5 text-[11px] sm:text-[13px] text-muted leading-relaxed line-clamp-2 min-h-[2rem] sm:min-h-[2.5rem]">{item.description}</p>
                   <div className="mt-auto pt-2 sm:pt-4 flex items-center justify-between gap-1">
-                    <span className="text-base sm:text-xl font-extrabold bg-gradient-to-r from-primary to-secondary bg-clip-text text-transparent">${item.price.toFixed(2)}</span>
+                    <PriceTag price={item.price} size="card" />
                     {item.showPublisher && item.publisher && (
                       <span className="text-[9px] sm:text-[11px] font-semibold text-purple-600 bg-purple-50 rounded-full px-1.5 sm:px-2.5 py-0.5 border border-purple-200/60 max-w-[80px] sm:max-w-[120px] truncate hidden sm:inline">
                         {item.publisher}

@@ -4,6 +4,9 @@ import Image from 'next/image'
 import Link from 'next/link'
 import { useEffect, useRef, useState } from 'react'
 import { BookPlaceholder } from './components/BookPlaceholder'
+import { PriceTag } from './components/PriceTag'
+import { NewArrivalBadge } from './components/NewArrivalBadge'
+import { isNewArrival, newArrivalOverride } from '../lib/newArrival'
 import { ReadingMattersCard } from './components/ReadingMattersCard'
 import { OPEN_COOKIE_PREFS } from './components/CookieConsent'
 import { collection, getDocs, onSnapshot, query, where } from 'firebase/firestore'
@@ -118,6 +121,8 @@ type CatalogItem = {
   images: string[]
   // Mirrored stock count from inventory; undefined means not tracked (available).
   stock?: number
+  createdAt?: unknown
+  newArrival?: boolean
 }
 
 /** Matches the catalog: out of stock only when a tracked stock is 0 or less. */
@@ -279,12 +284,17 @@ export default function HomePage({ reviews = [] }: { reviews?: Review[] }) {
             publisher: String(data.publisher ?? ''),
             showPublisher: data.showPublisher !== false,
             images: Array.isArray(data.images) ? data.images : [],
-            stock: rawStock === undefined || rawStock === null ? undefined : Number(rawStock)
+            stock: rawStock === undefined || rawStock === null ? undefined : Number(rawStock),
+            createdAt: data.createdAt,
+            newArrival: newArrivalOverride(data.newArrival)
           } as CatalogItem
         })
-        // Shuffle and take 10 random items for homepage
-        const randomItems = shuffleArray(items).slice(0, 10)
-        setCatalogItems(randomItems)
+        // Ten random items for the homepage, with up to four new arrivals
+        // guaranteed a place so fresh stock is always on show.
+        const fresh = shuffleArray(items.filter((i) => isNewArrival(i))).slice(0, 4)
+        const freshIds = new Set(fresh.map((i) => i.id))
+        const rest = shuffleArray(items.filter((i) => !freshIds.has(i.id))).slice(0, 10 - fresh.length)
+        setCatalogItems(shuffleArray([...fresh, ...rest]))
       }
     }).catch(() => {})
   }, [])
@@ -594,6 +604,7 @@ export default function HomePage({ reviews = [] }: { reviews?: Review[] }) {
                   >
                     {/* Image (full cover, uncropped) */}
                     <div className="relative aspect-[3/4] bg-gradient-to-br from-purple-50 via-blue-50 to-pink-50 overflow-hidden">
+                      {isNewArrival(item) && <NewArrivalBadge />}
                       {item.images.length > 0 ? (
                         <>
                           <div className="relative h-full w-full">
@@ -688,7 +699,7 @@ export default function HomePage({ reviews = [] }: { reviews?: Review[] }) {
                       <h3 className="font-display text-sm sm:text-base font-bold text-primaryDark leading-snug line-clamp-2 min-h-[2.5rem]">{item.title}</h3>
                       <p className="mt-1 sm:mt-1.5 text-[11px] sm:text-[13px] text-muted leading-relaxed line-clamp-2 min-h-[2rem]">{item.description}</p>
                       <div className="mt-auto pt-2 sm:pt-4 flex items-center justify-between gap-1">
-                        <span className="text-base sm:text-xl font-extrabold bg-gradient-to-r from-primary to-secondary bg-clip-text text-transparent">${item.price.toFixed(2)}</span>
+                        <PriceTag price={item.price} size="card" />
                         {item.showPublisher && item.publisher && (
                           <span className="text-[9px] sm:text-[11px] font-semibold text-purple-600 bg-purple-50 rounded-full px-1.5 sm:px-2.5 py-0.5 border border-purple-200/60 max-w-[80px] sm:max-w-[120px] truncate hidden sm:inline">
                             {item.publisher}
@@ -1136,6 +1147,7 @@ export default function HomePage({ reviews = [] }: { reviews?: Review[] }) {
             {/* Details */}
             <div className="p-5 sm:p-8">
               <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 mb-3">
+                {isNewArrival(expandedItem) && <NewArrivalBadge variant="inline" />}
                 {(Array.isArray(expandedItem.category) ? expandedItem.category : [expandedItem.category]).map((cat) => (
                   <span key={cat} className="rounded-full bg-gradient-to-r from-emerald-50 to-emerald-100 border border-emerald-200 px-3 py-1 text-xs font-bold text-emerald-700">
                     {cat}
@@ -1159,9 +1171,7 @@ export default function HomePage({ reviews = [] }: { reviews?: Review[] }) {
               <h2 className="font-display text-xl sm:text-3xl font-bold text-primaryDark">{expandedItem.title}</h2>
               <p className="mt-2 sm:mt-3 text-sm sm:text-base text-muted leading-relaxed">{expandedItem.description}</p>
               <div className="mt-4 sm:mt-6 flex items-center gap-4">
-                <span className="text-2xl sm:text-3xl font-extrabold bg-gradient-to-r from-primary to-secondary bg-clip-text text-transparent">
-                  ${expandedItem.price.toFixed(2)}
-                </span>
+                <PriceTag price={expandedItem.price} size="detail" showChip />
               </div>
               {/* Ways to buy, mirroring the catalog card: out-of-stock books open
                   the reserve prompt instead of adding to the cart. */}

@@ -4,6 +4,7 @@
  * No-op (logged) if RESEND_API_KEY is not configured, so it never blocks checkout.
  */
 import { Resend } from 'resend';
+import { PROMO } from './promo';
 import * as logger from 'firebase-functions/logger';
 import { RESEND_API_KEY, ORDER_NOTIFY_TO, ORDER_NOTIFY_FROM, emailConfigured } from './config';
 import type { CustomerInfo, ShippingAddress, OrderItem } from './types';
@@ -17,10 +18,31 @@ import {
 const esc = (s: string) =>
   String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
+/**
+ * Subtotal row(s) for an order email. With a sale, the subtotal is shown at
+ * regular prices followed by the saving, so the lines still add up to the total
+ * (the stored subtotal is already net of the discount).
+ */
+function saleRows(params: { subtotal: number; discount?: number; discountPercent?: number }): string {
+  const muted = 'padding:3px 10px;color:#6b7280';
+  const discount = Number(params.discount ?? 0);
+  if (!(discount > 0)) {
+    return `<tr><td style="${muted}">Subtotal</td><td style="${muted};text-align:right">$${params.subtotal.toFixed(2)}</td></tr>`;
+  }
+  const pct = Number(params.discountPercent ?? 0);
+  const label = `${PROMO.label}${pct ? ` (${pct}% off)` : ''}`;
+  return (
+    `<tr><td style="${muted}">Subtotal</td><td style="${muted};text-align:right">$${(params.subtotal + discount).toFixed(2)}</td></tr>` +
+    `<tr><td style="padding:3px 10px;color:#047857">${esc(label)}</td><td style="padding:3px 10px;color:#047857;text-align:right">-$${discount.toFixed(2)}</td></tr>`
+  );
+}
+
 export async function sendOrderNotification(params: {
   orderId: string;
   items: OrderItem[];
   subtotal: number;
+  discount?: number;
+  discountPercent?: number;
   shippingFee: number;
   shipWeightGrams?: number;
   shipZone?: number;
@@ -63,7 +85,7 @@ export async function sendOrderNotification(params: {
         <tbody>${rows}</tbody>
       </table>
       <table style="width:100%;border-collapse:collapse;font-size:14px;margin-top:12px">
-        <tr><td style="padding:3px 10px;color:#6b7280">Subtotal</td><td style="padding:3px 10px;color:#6b7280;text-align:right">$${params.subtotal.toFixed(2)}</td></tr>
+        ${saleRows(params)}
         <tr><td style="padding:3px 10px;color:#6b7280">Shipping</td><td style="padding:3px 10px;color:#6b7280;text-align:right">$${params.shippingFee.toFixed(2)}</td></tr>
         <tr><td style="padding:3px 10px;color:#6b7280">Tax</td><td style="padding:3px 10px;color:#6b7280;text-align:right">$${params.tax.toFixed(2)}</td></tr>
         <tr><td style="padding:6px 10px 3px;font-weight:bold">Total</td><td style="padding:6px 10px 3px;font-weight:bold;text-align:right">$${params.total.toFixed(2)} ${cur}</td></tr>
@@ -292,6 +314,8 @@ export function buildCustomerPurchaseEmailHtml(params: {
   orderId: string;
   items: OrderItem[];
   subtotal: number;
+  discount?: number;
+  discountPercent?: number;
   shippingFee: number;
   tax: number;
   total: number;
@@ -327,7 +351,7 @@ export function buildCustomerPurchaseEmailHtml(params: {
         <tbody>${rows}</tbody>
       </table>
       <table style="width:100%;border-collapse:collapse;margin-top:12px">
-        <tr><td style="padding:3px 10px;color:#6b7280">Subtotal</td><td style="padding:3px 10px;color:#6b7280;text-align:right">$${params.subtotal.toFixed(2)}</td></tr>
+        ${saleRows(params)}
         <tr><td style="padding:3px 10px;color:#6b7280">Shipping</td><td style="padding:3px 10px;color:#6b7280;text-align:right">$${params.shippingFee.toFixed(2)}</td></tr>
         <tr><td style="padding:3px 10px;color:#6b7280">Tax</td><td style="padding:3px 10px;color:#6b7280;text-align:right">$${params.tax.toFixed(2)}</td></tr>
         <tr><td style="padding:8px 10px 3px;font-weight:bold">Total paid</td><td style="padding:8px 10px 3px;font-weight:bold;text-align:right">$${params.total.toFixed(2)} ${cur}</td></tr>
@@ -354,6 +378,8 @@ export async function sendCustomerPurchaseEmail(params: {
   orderId: string;
   items: OrderItem[];
   subtotal: number;
+  discount?: number;
+  discountPercent?: number;
   shippingFee: number;
   tax: number;
   total: number;

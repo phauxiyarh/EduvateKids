@@ -3,7 +3,7 @@
   "description": "Cloud Functions for Eduvate Kids — payments (Stripe/PayPal), orders, and Summer Reads integrity",
   "private": true,
   "engines": {
-    "node": "20"
+    "node": "22"
   },
   "main": "lib/index.js",
   "scripts": {

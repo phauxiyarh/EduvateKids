@@ -40,6 +40,8 @@ export interface CustomerInfo {
 
 export interface CreatePaymentInput {
   items: CartLineInput[]
+  /** 'pickup' skips shipping; the store contacts the customer to arrange it. */
+  fulfillment?: 'ship' | 'pickup'
   customer: CustomerInfo
   shippingAddress: ShippingAddress
 }

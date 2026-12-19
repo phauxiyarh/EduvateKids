@@ -78,7 +78,9 @@ export async function priceCart(
   // clock when a payment is created, the PaymentIntent's metadata when an order
   // is finalized, so an order paid during the sale is recorded at the price
   // actually charged even if the webhook lands after the sale ends.
-  discountPercent = 0
+  discountPercent = 0,
+  // Local pickup: no shipping charge. We contact the customer to arrange it.
+  pickup = false
 ): Promise<{
   items: OrderItem[];
   subtotal: number;
@@ -158,7 +160,9 @@ export async function priceCart(
   );
   const discount = round2(originalSubtotal - subtotal);
 
-  const shipCalc = computeShipping({
+  const shipCalc = pickup
+    ? { fee: 0, zone: 0 }
+    : computeShipping({
     contentGrams,
     // Free shipping is judged on regular prices, so the sale never pushes a
     // basket that used to ship free back under the threshold.
@@ -203,6 +207,7 @@ export async function finalizeOrder(
     subtotal: number;
     discount?: number;
     discountPercent?: number;
+    fulfillment?: 'ship' | 'pickup';
     shippingFee: number;
     shipWeightGrams?: number;
     shipZone?: number;
@@ -278,6 +283,7 @@ export async function finalizeOrder(
       items: params.items,
       subtotal: params.subtotal,
       ...(params.discount ? { discount: params.discount, discountPercent: params.discountPercent ?? 0 } : {}),
+      ...(params.fulfillment === 'pickup' ? { fulfillment: 'pickup' as const } : {}),
       shippingFee: params.shippingFee,
       ...(params.shipWeightGrams !== undefined ? { shipWeightGrams: params.shipWeightGrams } : {}),
       ...(params.shipZone !== undefined ? { shipZone: params.shipZone } : {}),

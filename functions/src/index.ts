@@ -92,18 +92,35 @@ function assertValidPayload(data: CreatePaymentInput | undefined): asserts data 
   if (!isValidEmail(data.customer?.email)) {
     throw new HttpsError('invalid-argument', 'A valid customer email is required.');
   }
+  if (data.fulfillment === 'pickup') {
+    // No address needed, but we must be able to reach them to arrange it.
+    if (String(data.customer?.phone ?? '').replace(/\D/g, '').length < 7) {
+      throw new HttpsError('invalid-argument', 'A phone number is required for local pickup so we can arrange it with you.');
+    }
+    return;
+  }
   const a = data.shippingAddress;
   if (!a?.line1 || !a?.city || !a?.state || !a?.postalCode || !a?.country) {
     throw new HttpsError('invalid-argument', 'A complete shipping address is required.');
   }
 }
 
+/** What a local-pickup order stores in place of a delivery address. */
+const PICKUP_ADDRESS: ShippingAddress = {
+  line1: 'Local pickup (we will contact the customer)',
+  city: '',
+  state: 'MD',
+  postalCode: '',
+  country: 'United States',
+};
+
 /** Compact metadata for Stripe (values must be strings; keep small). */
 function orderMetadata(
   items: OrderItem[],
   customer: CustomerInfo,
   addr: ShippingAddress,
-  breakdown: { subtotal: number; shippingFee: number; total: number; currency: string; discountPercent: number }
+  breakdown: { subtotal: number; shippingFee: number; total: number; currency: string; discountPercent: number },
+  pickup: boolean
 ): Record<string, string> {
   return {
     ek_items: JSON.stringify(items.map((i) => ({ id: i.id, q: i.quantity }))).slice(0, 480),
@@ -116,6 +133,7 @@ function orderMetadata(
     // The sale percent this payment was priced with. Finalize re-prices from
     // this, not the clock, so a late webhook records what was actually charged.
     ek_discount_pct: String(breakdown.discountPercent),
+    ek_fulfillment: pickup ? 'pickup' : 'ship',
   };
 }
 
@@ -130,7 +148,9 @@ export const createStripePaymentIntent = onCall(
     const data = request.data as CreatePaymentInput;
     assertValidPayload(data);
 
-    const priced = await priceCart(db, data.items, data.shippingAddress.state, true, activePromoPercent());
+    const pickup = data.fulfillment === 'pickup';
+    const address = pickup ? PICKUP_ADDRESS : data.shippingAddress;
+    const priced = await priceCart(db, data.items, address.state, true, activePromoPercent(), pickup);
 
     if (!stripeConfigured()) {
       throw new HttpsError(
@@ -154,7 +174,7 @@ export const createStripePaymentIntent = onCall(
       currency: priced.currency,
       automatic_payment_methods: { enabled: true },
       receipt_email: data.customer.email,
-      metadata: orderMetadata(priced.items, data.customer, data.shippingAddress, priced),
+      metadata: orderMetadata(priced.items, data.customer, address, priced, pickup),
     });
 
     return {
@@ -163,6 +183,7 @@ export const createStripePaymentIntent = onCall(
       originalSubtotal: priced.originalSubtotal,
       discount: priced.discount,
       discountPercent: priced.discountPercent,
+      fulfillment: pickup ? 'pickup' : 'ship',
       shippingFee: priced.shippingFee,
       shipWeightGrams: priced.shipWeightGrams,
       shipZone: priced.shipZone,
@@ -214,7 +235,8 @@ export const stripeWebhook = onRequest(
           lines.map((l) => ({ id: l.id, quantity: l.q })),
           shippingAddress.state,
           false,
-          Number(md.ek_discount_pct || 0)
+          Number(md.ek_discount_pct || 0),
+          md.ek_fulfillment === 'pickup'
         );
 
         const result = await finalizeOrder(db, {
@@ -225,6 +247,7 @@ export const stripeWebhook = onRequest(
           subtotal: priced.subtotal,
           discount: priced.discount,
           discountPercent: priced.discountPercent,
+          fulfillment: md.ek_fulfillment === 'pickup' ? 'pickup' : 'ship',
           shippingFee: priced.shippingFee,
           shipWeightGrams: priced.shipWeightGrams,
           shipZone: priced.shipZone,
@@ -246,6 +269,7 @@ export const stripeWebhook = onRequest(
             subtotal: priced.subtotal,
             discount: priced.discount,
             discountPercent: priced.discountPercent,
+            fulfillment: md.ek_fulfillment === 'pickup' ? 'pickup' : 'ship',
             shippingFee: priced.shippingFee,
             shipWeightGrams: priced.shipWeightGrams,
             shipZone: priced.shipZone,
@@ -297,11 +321,12 @@ export const finalizeStripeOrder = onCall(
       const customer = JSON.parse(md.ek_customer || '{}') as CustomerInfo;
       const shippingAddress = JSON.parse(md.ek_address || '{}') as ShippingAddress;
       // Finalize after payment: don't block on stock (customer already paid).
-      const priced = await priceCart(db, lines.map((l) => ({ id: l.id, quantity: l.q })), shippingAddress.state, false, Number(md.ek_discount_pct || 0));
+      const priced = await priceCart(db, lines.map((l) => ({ id: l.id, quantity: l.q })), shippingAddress.state, false, Number(md.ek_discount_pct || 0), md.ek_fulfillment === 'pickup');
       const result = await finalizeOrder(db, {
         paymentRef: pi.id, provider: 'stripe', status: 'paid',
         items: priced.items, subtotal: priced.subtotal, shippingFee: priced.shippingFee,
         discount: priced.discount, discountPercent: priced.discountPercent,
+        fulfillment: md.ek_fulfillment === 'pickup' ? 'pickup' : 'ship',
         shipWeightGrams: priced.shipWeightGrams, shipZone: priced.shipZone,
         tax: priced.tax, total: priced.total, currency: priced.currency,
         customer, shippingAddress, live: pi.livemode,
@@ -310,6 +335,7 @@ export const finalizeStripeOrder = onCall(
         await sendOrderNotification({
           orderId: result.orderId, items: priced.items, subtotal: priced.subtotal,
           discount: priced.discount, discountPercent: priced.discountPercent,
+          fulfillment: md.ek_fulfillment === 'pickup' ? 'pickup' : 'ship',
           shippingFee: priced.shippingFee, shipWeightGrams: priced.shipWeightGrams, shipZone: priced.shipZone,
           tax: priced.tax, total: priced.total,
           currency: priced.currency, customer, shippingAddress, paymentRef: pi.id, live: pi.livemode,
@@ -605,6 +631,7 @@ export const sendPurchaseEmail = onCall({ secrets: [RESEND_API_KEY], cors: ALLOW
     subtotal?: number;
     discount?: number;
     discountPercent?: number;
+    fulfillment?: 'ship' | 'pickup';
     shippingFee?: number;
     tax?: number;
     total?: number;
@@ -622,6 +649,7 @@ export const sendPurchaseEmail = onCall({ secrets: [RESEND_API_KEY], cors: ALLOW
       subtotal: Number(o.subtotal ?? 0),
       discount: Number(o.discount ?? 0),
       discountPercent: Number(o.discountPercent ?? 0),
+      fulfillment: o.fulfillment === 'pickup' ? 'pickup' : 'ship',
       shippingFee: Number(o.shippingFee ?? 0),
       tax: Number(o.tax ?? 0),
       total: Number(o.total ?? 0),

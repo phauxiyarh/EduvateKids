@@ -18,6 +18,14 @@ import {
 const esc = (s: string) =>
   String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
+/** Shipping line for an order email; local pickup shows as such, at no charge. */
+function shippingRow(params: { shippingFee: number; fulfillment?: 'ship' | 'pickup' }): string {
+  const muted = 'padding:3px 10px;color:#6b7280';
+  return params.fulfillment === 'pickup'
+    ? `<tr><td style="${muted}">Local pickup</td><td style="${muted};text-align:right">Free</td></tr>`
+    : `<tr><td style="${muted}">Shipping</td><td style="${muted};text-align:right">$${params.shippingFee.toFixed(2)}</td></tr>`;
+}
+
 /**
  * Subtotal row(s) for an order email. With a sale, the subtotal is shown at
  * regular prices followed by the saving, so the lines still add up to the total
@@ -43,6 +51,7 @@ export async function sendOrderNotification(params: {
   subtotal: number;
   discount?: number;
   discountPercent?: number;
+  fulfillment?: 'ship' | 'pickup';
   shippingFee: number;
   shipWeightGrams?: number;
   shipZone?: number;
@@ -86,17 +95,20 @@ export async function sendOrderNotification(params: {
       </table>
       <table style="width:100%;border-collapse:collapse;font-size:14px;margin-top:12px">
         ${saleRows(params)}
-        <tr><td style="padding:3px 10px;color:#6b7280">Shipping</td><td style="padding:3px 10px;color:#6b7280;text-align:right">$${params.shippingFee.toFixed(2)}</td></tr>
+        ${shippingRow(params)}
         <tr><td style="padding:3px 10px;color:#6b7280">Tax</td><td style="padding:3px 10px;color:#6b7280;text-align:right">$${params.tax.toFixed(2)}</td></tr>
         <tr><td style="padding:6px 10px 3px;font-weight:bold">Total</td><td style="padding:6px 10px 3px;font-weight:bold;text-align:right">$${params.total.toFixed(2)} ${cur}</td></tr>
       </table>
       <h3 style="margin:20px 0 6px;font-size:14px">Customer</h3>
       <p style="margin:0;font-size:14px">${esc(params.customer.name)}<br>${esc(params.customer.email)}${params.customer.phone ? '<br>' + esc(params.customer.phone) : ''}</p>
-      <h3 style="margin:20px 0 6px;font-size:14px">Ship To</h3>
+      ${params.fulfillment === 'pickup'
+        ? `<h3 style="margin:20px 0 6px;font-size:14px">Local pickup</h3>
+      <p style="margin:0;font-size:14px;background:#fef3c7;border-radius:8px;padding:10px 12px">No shipping. Contact the customer to arrange pickup or delivery.</p>`
+        : `<h3 style="margin:20px 0 6px;font-size:14px">Ship To</h3>
       <p style="margin:0;font-size:14px">
         ${esc(a.line1)}${a.line2 ? '<br>' + esc(a.line2) : ''}<br>
         ${esc(a.city)}, ${esc(a.state)} ${esc(a.postalCode)}<br>${esc(a.country)}
-      </p>
+      </p>`}
       <p style="margin:20px 0 0;font-size:12px;color:#9ca3af">Payment ref: ${esc(params.paymentRef)}</p>
     </div>
   </div>`;
@@ -316,6 +328,7 @@ export function buildCustomerPurchaseEmailHtml(params: {
   subtotal: number;
   discount?: number;
   discountPercent?: number;
+  fulfillment?: 'ship' | 'pickup';
   shippingFee: number;
   tax: number;
   total: number;
@@ -352,17 +365,21 @@ export function buildCustomerPurchaseEmailHtml(params: {
       </table>
       <table style="width:100%;border-collapse:collapse;margin-top:12px">
         ${saleRows(params)}
-        <tr><td style="padding:3px 10px;color:#6b7280">Shipping</td><td style="padding:3px 10px;color:#6b7280;text-align:right">$${params.shippingFee.toFixed(2)}</td></tr>
+        ${shippingRow(params)}
         <tr><td style="padding:3px 10px;color:#6b7280">Tax</td><td style="padding:3px 10px;color:#6b7280;text-align:right">$${params.tax.toFixed(2)}</td></tr>
         <tr><td style="padding:8px 10px 3px;font-weight:bold">Total paid</td><td style="padding:8px 10px 3px;font-weight:bold;text-align:right">$${params.total.toFixed(2)} ${cur}</td></tr>
       </table>
-      <h3 style="margin:22px 0 6px;font-size:14px">Shipping to</h3>
+      ${params.fulfillment === 'pickup'
+        ? `<h3 style="margin:22px 0 6px;font-size:14px">Local pickup</h3>
+      <p style="margin:0;font-size:14px">There's no shipping on this order. We'll reach out to you shortly to arrange pickup or delivery, insha'Allah.</p>
+      <p style="margin:22px 0 0">If you have any questions, just reply to this email.</p>`
+        : `<h3 style="margin:22px 0 6px;font-size:14px">Shipping to</h3>
       <p style="margin:0;font-size:14px">
         ${esc(params.customer.name)}<br>
         ${esc(a.line1)}${a.line2 ? '<br>' + esc(a.line2) : ''}<br>
         ${esc(a.city)}, ${esc(a.state)} ${esc(a.postalCode)}<br>${esc(a.country)}
       </p>
-      <p style="margin:22px 0 0">We'll be in touch when your order ships, insha'Allah. If you have any questions, just reply to this email.</p>
+      <p style="margin:22px 0 0">We'll be in touch when your order ships, insha'Allah. If you have any questions, just reply to this email.</p>`}
       <p style="margin:18px 0 0">With gratitude,<br><strong>The Eduvate Kids Team</strong></p>
       <p style="margin:16px 0 0;font-size:12px;color:#9ca3af;border-top:1px solid #eee;padding-top:14px">Rooted in Faith. Growing in Knowledge.</p>
     </div>
@@ -380,6 +397,7 @@ export async function sendCustomerPurchaseEmail(params: {
   subtotal: number;
   discount?: number;
   discountPercent?: number;
+  fulfillment?: 'ship' | 'pickup';
   shippingFee: number;
   tax: number;
   total: number;

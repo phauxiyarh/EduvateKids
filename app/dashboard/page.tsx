@@ -206,6 +206,9 @@ type OnlineOrder = {
   currency: string
   customer: { name: string; email: string; phone?: string }
   shippingAddress: { line1: string; line2?: string; city: string; state: string; postalCode: string; country: string }
+  /** 'pickup': no shipping; staff contact the customer to arrange it. Absent = shipped. */
+  fulfillment?: 'ship' | 'pickup'
+  discount?: number
   paymentProvider: string
   paymentRef: string
   status: 'paid' | 'shipped' | 'delivered' | 'cancelled' | 'pending' | 'failed'
@@ -259,17 +262,23 @@ function buildPurchaseEmailHtml(order: OnlineOrder): string {
       </table>
       <table style="width:100%;border-collapse:collapse;margin-top:12px">
         <tr><td style="padding:3px 10px;color:#6b7280">Subtotal</td><td style="padding:3px 10px;color:#6b7280;text-align:right">${money(order.subtotal)}</td></tr>
-        <tr><td style="padding:3px 10px;color:#6b7280">Shipping</td><td style="padding:3px 10px;color:#6b7280;text-align:right">${money(order.shippingFee)}</td></tr>
+        ${order.fulfillment === 'pickup'
+          ? `<tr><td style="padding:3px 10px;color:#6b7280">Local pickup</td><td style="padding:3px 10px;color:#6b7280;text-align:right">Free</td></tr>`
+          : `<tr><td style="padding:3px 10px;color:#6b7280">Shipping</td><td style="padding:3px 10px;color:#6b7280;text-align:right">${money(order.shippingFee)}</td></tr>`}
         <tr><td style="padding:3px 10px;color:#6b7280">Tax</td><td style="padding:3px 10px;color:#6b7280;text-align:right">${money(order.tax || 0)}</td></tr>
         <tr><td style="padding:8px 10px 3px;font-weight:bold">Total paid</td><td style="padding:8px 10px 3px;font-weight:bold;text-align:right">${money(order.total)} ${cur}</td></tr>
       </table>
-      <h3 style="margin:22px 0 6px;font-size:14px">Shipping to</h3>
+      ${order.fulfillment === 'pickup'
+        ? `<h3 style="margin:22px 0 6px;font-size:14px">Local pickup</h3>
+      <p style="margin:0;font-size:14px">There's no shipping on this order. We'll reach out to you shortly to arrange pickup or delivery, insha'Allah.</p>
+      <p style="margin:22px 0 0">If you have any questions, just reply to this email.</p>`
+        : `<h3 style="margin:22px 0 6px;font-size:14px">Shipping to</h3>
       <p style="margin:0;font-size:14px">
         ${esc(order.customer?.name)}<br>
         ${esc(a.line1)}${a.line2 ? '<br>' + esc(a.line2) : ''}<br>
         ${esc(a.city)}, ${esc(a.state)} ${esc(a.postalCode)}<br>${esc(a.country)}
       </p>
-      <p style="margin:22px 0 0">We'll be in touch when your order ships, insha'Allah. If you have any questions, just reply to this email.</p>
+      <p style="margin:22px 0 0">We'll be in touch when your order ships, insha'Allah. If you have any questions, just reply to this email.</p>`}
       <p style="margin:18px 0 0">With gratitude,<br><strong>The Eduvate Kids Team</strong></p>
       <p style="margin:16px 0 0;font-size:12px;color:#9ca3af;border-top:1px solid #eee;padding-top:14px">Rooted in Faith. Growing in Knowledge.</p>
     </div>
@@ -6864,7 +6873,7 @@ export default function DashboardPage() {
                     className="flex w-full items-start gap-3 rounded-2xl border border-black/5 bg-white p-3 text-left active:bg-primary/5"
                   >
                     <div className="min-w-0 flex-1">
-                      <p className="truncate font-semibold text-ink">{o.customer?.name || 'Customer'}</p>
+                      <p className="truncate font-semibold text-ink">{o.customer?.name || 'Customer'}{o.fulfillment === 'pickup' && <span className="ml-1.5 inline-block rounded-full bg-amber-100 px-2 py-0.5 align-middle text-[10px] font-bold uppercase tracking-wide text-amber-800">Pickup</span>}</p>
                       <p className="truncate text-xs text-muted">{o.customer?.email}</p>
                       <p className="mt-1 text-xs text-muted">
                         <span className="font-mono">{o.id.slice(0, 8)}…</span> · {fmtDate(o.createdAt)}
@@ -6894,7 +6903,7 @@ export default function DashboardPage() {
                   {filtered.map((o) => (
                     <tr key={o.id} onClick={() => setExpandedOrder(o)} className="cursor-pointer border-b border-black/5 transition hover:bg-primary/5">
                       <td className="py-3 pr-4 font-mono text-xs text-muted">{o.id.slice(0, 8)}…</td>
-                      <td className="py-3 pr-4"><span className="font-medium text-ink">{o.customer?.name}</span><br /><span className="text-xs text-muted">{o.customer?.email}</span></td>
+                      <td className="py-3 pr-4"><span className="font-medium text-ink">{o.customer?.name}</span>{o.fulfillment === 'pickup' && <span className="ml-1.5 inline-block rounded-full bg-amber-100 px-2 py-0.5 align-middle text-[10px] font-bold uppercase tracking-wide text-amber-800">Pickup</span>}<br /><span className="text-xs text-muted">{o.customer?.email}</span></td>
                       <td className="py-3 pr-4 text-muted">{fmtDate(o.createdAt)}</td>
                       <td className="py-3 pr-4 font-bold text-primaryDark">${o.total?.toFixed(2)}</td>
                       <td className="py-3 pr-4"><span className={orderStatusBadge(o.status)}>{o.status}</span></td>
@@ -13240,6 +13249,17 @@ export default function DashboardPage() {
                   <p className="text-sm text-muted">{expandedOrder.customer?.email}</p>
                   {expandedOrder.customer?.phone && <p className="text-sm text-muted">{expandedOrder.customer.phone}</p>}
                 </div>
+                {expandedOrder.fulfillment === 'pickup' ? (
+                  <div className="rounded-xl border border-amber-200 bg-amber-50 p-3">
+                    <p className="text-xs font-bold uppercase tracking-wider text-amber-800">Local pickup</p>
+                    <p className="mt-1 text-sm text-amber-900">No shipping. Contact the customer to arrange pickup or delivery.</p>
+                    {expandedOrder.customer?.phone && (
+                      <a href={`tel:${expandedOrder.customer.phone}`} className="mt-2 inline-flex min-h-[36px] items-center rounded-full bg-amber-600 px-3 text-xs font-bold text-white">
+                        Call {expandedOrder.customer.phone}
+                      </a>
+                    )}
+                  </div>
+                ) : (
                 <div>
                   <p className="text-xs font-bold uppercase tracking-wider text-muted">Ship To</p>
                   <p className="mt-1 text-sm text-ink">{expandedOrder.shippingAddress?.line1}</p>
@@ -13247,6 +13267,7 @@ export default function DashboardPage() {
                   <p className="text-sm text-muted">{expandedOrder.shippingAddress?.city}, {expandedOrder.shippingAddress?.state} {expandedOrder.shippingAddress?.postalCode}</p>
                   <p className="text-sm text-muted">{expandedOrder.shippingAddress?.country}</p>
                 </div>
+                )}
               </div>
 
               <div className="rounded-xl bg-gray-50 p-3 text-xs text-muted">

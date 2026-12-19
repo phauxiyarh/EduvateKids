@@ -6,6 +6,9 @@
 
 export type PaymentProvider = 'stripe' | 'paypal';
 
+/** How the customer gets the order: shipped, or local pickup arranged by us. */
+export type Fulfillment = 'ship' | 'pickup';
+
 export type OrderStatus =
   | 'pending'
   | 'paid'
@@ -51,6 +54,7 @@ export interface Order {
   items: OrderItem[];
   subtotal: number;          // after any sale discount
   discount?: number;         // amount the storewide sale took off (subtotal is already net of it)
+  fulfillment?: Fulfillment; // absent on older orders, which were all shipped
   discountPercent?: number;
   shippingFee: number;
   shipWeightGrams?: number; // cumulative content weight used for shipping
@@ -73,6 +77,8 @@ export interface Order {
 /** Payload the checkout page sends to create a payment. Amounts are NEVER trusted from the client. */
 export interface CreatePaymentInput {
   items: CartLineInput[];
+  /** 'pickup' skips shipping; we contact the customer to arrange it. */
+  fulfillment?: Fulfillment;
   customer: CustomerInfo;
   shippingAddress: ShippingAddress;
 }

@@ -42,9 +42,15 @@ export default function CheckoutPage() {
   } | null>(null)
   const [creating, setCreating] = useState(false)
   const [error, setError] = useState('')
+  // Ship to an address, or local pickup: no shipping, and we contact the
+  // customer to arrange pickup or delivery (so a phone number is required).
+  const [fulfillment, setFulfillment] = useState<'ship' | 'pickup'>('ship')
+  const pickup = fulfillment === 'pickup'
+  const phoneOk = (customer.phone ?? '').replace(/\D/g, '').length >= 7
 
-  const canSubmitAddress =
-    customer.name && customer.email && address.line1 && address.city && address.state && address.postalCode && address.country
+  const canSubmitAddress = pickup
+    ? Boolean(customer.name && customer.email && phoneOk)
+    : Boolean(customer.name && customer.email && address.line1 && address.city && address.state && address.postalCode && address.country)
 
   const proceedToPayment = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -56,7 +62,7 @@ export default function CheckoutPage() {
       // service is unavailable we proceed with what the customer typed). A
       // corrected address is applied so shipping zone/ZIP are canonical.
       let shippingAddress = address
-      try {
+      if (!pickup) try {
         const validate = httpsCallable(functions, 'validateAddress')
         const vr = (await validate({ address })).data as {
           available: boolean; valid?: boolean; changed?: boolean
@@ -82,6 +88,7 @@ export default function CheckoutPage() {
         items: items.map((i) => ({ id: i.id, quantity: i.quantity })),
         customer,
         shippingAddress,
+        fulfillment,
       })
       const data = res.data as {
         clientSecret: string; subtotal: number; originalSubtotal?: number; discount?: number; discountPercent?: number
@@ -163,8 +170,49 @@ export default function CheckoutPage() {
           <div>
             {step === 'address' ? (
               <form onSubmit={proceedToPayment} className="rounded-3xl bg-white p-5 sm:p-7 shadow-soft border border-primary/10">
-                <h2 className="font-display text-xl gradient-text">Shipping Details</h2>
-                <p className="mt-1 text-sm text-muted">We ship to the address you provide once payment is confirmed.</p>
+                <h2 className="font-display text-xl gradient-text">{pickup ? 'Your Details' : 'Shipping Details'}</h2>
+                <p className="mt-1 text-sm text-muted">
+                  {pickup
+                    ? 'No shipping. Once your order is placed, we will reach out to arrange pickup or delivery.'
+                    : 'We ship to the address you provide once payment is confirmed.'}
+                </p>
+
+                {/* How you get your order */}
+                <div role="radiogroup" aria-label="How would you like to get your order?" className="mt-5 grid gap-3 sm:grid-cols-2">
+                  {([
+                    ['ship', 'Ship to me', 'Delivered to your address. Shipping calculated next.'],
+                    ['pickup', 'Local pickup', 'Free. We will contact you to arrange pickup or delivery.'],
+                  ] as const).map(([value, title, sub]) => {
+                    const on = fulfillment === value
+                    return (
+                      <button
+                        key={value}
+                        type="button"
+                        role="radio"
+                        aria-checked={on}
+                        onClick={() => { setFulfillment(value); setError('') }}
+                        className={`flex items-start gap-3 rounded-2xl border-2 p-4 text-left transition ${
+                          on ? 'border-primary bg-primary/5 shadow-sm' : 'border-black/10 hover:border-primary/40'
+                        }`}
+                      >
+                        <span className={`mt-0.5 flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full border-2 ${on ? 'border-primary' : 'border-black/20'}`}>
+                          {on && <span className="h-2.5 w-2.5 rounded-full bg-primary" />}
+                        </span>
+                        <span>
+                          <span className="flex items-center gap-2 text-sm font-bold text-ink">
+                            {value === 'ship' ? (
+                              <svg className="h-4 w-4 text-primary" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24" aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" d="M13 16V6a1 1 0 00-1-1H4a1 1 0 00-1 1v10m10 0H3m10 0h2m4 0h2v-4.5a1 1 0 00-.3-.7L18 8h-5v8m4 0a2 2 0 11-4 0m4 0a2 2 0 10-4 0M7 16a2 2 0 11-4 0" /></svg>
+                            ) : (
+                              <svg className="h-4 w-4 text-primary" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24" aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" d="M17.657 16.657L13.414 20.9a2 2 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z" /><path strokeLinecap="round" strokeLinejoin="round" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z" /></svg>
+                            )}
+                            {title}
+                          </span>
+                          <span className="mt-0.5 block text-xs text-muted">{sub}</span>
+                        </span>
+                      </button>
+                    )
+                  })}
+                </div>
                 {error && (
                   <div className="mt-4 flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-600">
                     <svg className="mt-0.5 h-4 w-4 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 9v2m0 4h.01M12 3a9 9 0 100 18 9 9 0 000-18z" /></svg>
@@ -176,7 +224,11 @@ export default function CheckoutPage() {
                     <Field label="Full Name *"><input className={inputClass} autoComplete="name" value={customer.name} onChange={(e) => setCustomer({ ...customer, name: e.target.value })} required /></Field>
                     <Field label="Email *"><input type="email" autoComplete="email" className={inputClass} value={customer.email} onChange={(e) => setCustomer({ ...customer, email: e.target.value })} required /></Field>
                   </div>
-                  <Field label="Phone"><input type="tel" autoComplete="tel" className={inputClass} value={customer.phone} onChange={(e) => setCustomer({ ...customer, phone: e.target.value })} /></Field>
+                  <Field label={pickup ? 'Phone * (so we can arrange pickup)' : 'Phone'}><input type="tel" autoComplete="tel" className={inputClass} value={customer.phone} onChange={(e) => setCustomer({ ...customer, phone: e.target.value })} required={pickup} /></Field>
+                  {pickup && customer.phone && !phoneOk && (
+                    <p className="-mt-2 text-xs font-semibold text-red-600">Please enter a full phone number.</p>
+                  )}
+                  {!pickup && (<>
                   <Field label="Address Line 1 *">
                     <AddressAutocomplete
                       className={inputClass}
@@ -195,6 +247,7 @@ export default function CheckoutPage() {
                     <Field label="Postal Code *"><input className={inputClass} autoComplete="postal-code" value={address.postalCode} onChange={(e) => setAddress({ ...address, postalCode: e.target.value })} required /></Field>
                     <Field label="Country *"><input className={inputClass} autoComplete="country-name" value={address.country} onChange={(e) => setAddress({ ...address, country: e.target.value })} required /></Field>
                   </div>
+                  </>)}
                   <button
                     type="submit"
                     disabled={!canSubmitAddress || creating}
@@ -282,7 +335,7 @@ export default function CheckoutPage() {
             <div className="mt-4 space-y-1.5 border-t border-black/5 pt-4 text-sm">
               <div className="flex justify-between text-muted"><span>Subtotal</span><span>${summary.regularSubtotal.toFixed(2)}</span></div>
               {summary.discount > 0 && (
-                <div className="sale-price-in flex justify-between font-semibold text-emerald-700">
+                <div className="na-details-in flex justify-between gap-3 font-semibold text-emerald-700">
                   <span className="flex items-center gap-1.5">
                     <svg className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth={2} viewBox="0 0 24 24" aria-hidden="true"><path strokeLinecap="round" strokeLinejoin="round" d="M7 7h.01M7 3h5a1.99 1.99 0 011.414.586l7 7a2 2 0 010 2.828l-7 7a2 2 0 01-2.828 0l-7-7A1.994 1.994 0 013 12V7a4 4 0 014-4z" /></svg>
                     {PROMO.label} ({summary.percent}% off)
@@ -290,7 +343,11 @@ export default function CheckoutPage() {
                   <span>-${summary.discount.toFixed(2)}</span>
                 </div>
               )}
-              <div className="flex justify-between text-muted"><span>Shipping</span><span>{breakdown ? `$${breakdown.shippingFee.toFixed(2)}` : 'Calculated next'}</span></div>
+              {pickup ? (
+                <div className="flex justify-between text-muted"><span>Local pickup</span><span className="font-semibold text-emerald-700">Free</span></div>
+              ) : (
+                <div className="flex justify-between text-muted"><span>Shipping</span><span>{breakdown ? `$${breakdown.shippingFee.toFixed(2)}` : 'Calculated next'}</span></div>
+              )}
               <div className="flex justify-between text-muted"><span>Tax</span><span>{breakdown ? `$${breakdown.tax.toFixed(2)}` : 'Calculated next'}</span></div>
               <div className="flex justify-between pt-1 text-base font-bold text-primaryDark"><span>Total</span><span>${(serverTotal ?? summary.itemsTotal).toFixed(2)}</span></div>
               {summary.discount > 0 && (

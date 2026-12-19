@@ -16,7 +16,10 @@ export function slugify(value: string): string {
     .replace(/['’]/g, '')
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
-    .slice(0, 80)
+    // Long enough to keep the end of long titles ("... Volume 1" vs "Volume 2"),
+    // which an 80-character cut used to drop, giving two books one address.
+    .slice(0, 120)
+    .replace(/-+$/g, '')
 }
 
 /** The canonical path for a product, given its title. */

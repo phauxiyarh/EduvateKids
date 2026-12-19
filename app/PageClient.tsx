@@ -7,6 +7,7 @@ import { BookPlaceholder } from './components/BookPlaceholder'
 import { PriceTag } from './components/PriceTag'
 import { NewArrivalBadge } from './components/NewArrivalBadge'
 import { NewArrivalsShowcase } from './components/NewArrivalsShowcase'
+import { BookFallback } from './components/BookFallback'
 import { isNewArrival, newArrivalOverride, toMillis } from '../lib/newArrival'
 import { ReadingMattersCard } from './components/ReadingMattersCard'
 import { OPEN_COOKIE_PREFS } from './components/CookieConsent'
@@ -191,7 +192,22 @@ function useReveal<T extends HTMLElement = HTMLDivElement>(deps: unknown[] = [])
   return ref
 }
 
+/**
+ * Hosting serves this page for any /book/ address that has no built page yet
+ * (a book added since the last build, or an older link). Detect that after
+ * mount, so the first render still matches the static HTML, and show the book.
+ */
 export default function HomePage({ reviews = [] }: { reviews?: Review[] }) {
+  const [bookSlug, setBookSlug] = useState<string | null>(null)
+  useEffect(() => {
+    const m = window.location.pathname.match(/^\/book\/([^/]+)\/?$/)
+    if (m) setBookSlug(decodeURIComponent(m[1]).toLowerCase())
+  }, [])
+  if (bookSlug) return <BookFallback slug={bookSlug} />
+  return <Home reviews={reviews} />
+}
+
+function Home({ reviews = [] }: { reviews?: Review[] }) {
   const [activeTestimonial, setActiveTestimonial] = useState(0)
   // Build-time reviews as the starting point, replaced by the live set so a
   // newly approved review reaches the front page without a redeploy.
